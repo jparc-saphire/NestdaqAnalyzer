@@ -76,6 +76,8 @@ class E88Module : public monitor::Module {
   std::uint64_t Pairs(int plane) const { return fPlanes[plane].pairsTotal; }
   std::uint64_t TimeFrames() const { return fTimeFrames; }
   const TH1D* SideHits(int plane, int side) const { return fPlanes[plane].sideHits[side]; }
+  const TH1D* MrpcMinusSc() const { return fMrpcMinusSc; }
+  const TH1D* ScMrpcTf() const { return fScMrpcTf; }
   // Histogram folder of a plane below E88/ (for example SC1, AC/SUM_QTC); see DisplayFolder in E88Module.cc.
   static std::string DisplayFolder(const Plane& plane);
   // Range [ns] of the time relative to the nearest SC mean time that the plane's histograms show (dt_sc_meantime).
@@ -123,6 +125,7 @@ class E88Module : public monitor::Module {
   std::map<std::uint64_t, std::uint64_t> fUnmapped;  // address -> hits
   std::vector<std::string> fDead;
   std::vector<double> fOrigins;      // SC mean times of the current time frame (ns from the time frame start)
+  std::vector<double> fMrpcPairs;    // MRPC pair mean times of the current time frame, same reference
   std::vector<double> fT1Times;      // same reference
   std::vector<double> fRecordTimes;  // same reference
   std::deque<Pending> fPendingT1;
@@ -143,6 +146,11 @@ class E88Module : public monitor::Module {
   TH1D* fT1VsTime = nullptr;
   TH1D* fB2ttVsTime = nullptr;
   TH1D* fT1MinusSc = nullptr;
+  // SC and MRPC pairs (the selection of the SC and MRPC coincidence filter): MRPC pair - SC pair mean time and counts.
+  TH1D* fMrpcMinusSc = nullptr;
+  TH1D* fScMrpcTf = nullptr;  // bins: time frames, with an SC pair and an MRPC pair, with a coincidence
+  double fScMrpcWindow[2] = {-50, 50};
+  bool fHaveScMrpcWindow = false;
   TH1D* fB2ttMinusT1 = nullptr;
   TH1D* fEventIdStep = nullptr;
 

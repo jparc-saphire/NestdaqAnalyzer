@@ -63,6 +63,7 @@ const char* kSettings =
     "b2tt_data_type    0x2b\n"
     "sc_pair_window    50\n"
     "mrpc_pair_window  50\n"
+    "e88sw_mrpc        -50 50\n"
     "t1_search         0 400\n"
     "b2tt_search       -100 2000\n";
 
@@ -343,6 +344,47 @@ void TestModule() {
   CHECK(resyncWarning);
 }
 
+// SC and MRPC pairs: MRPC pair - SC pair mean time and the coincidence counts.
+void TestScMrpc() {
+  e88::ParamOptions options;
+  options.detectorDef = gDir + "/det.txt";
+  options.channelMap = gDir + "/map.txt";
+  options.settings = gDir + "/settings.txt";
+  e88::E88Config config;
+  e88::LoadReport report;
+  std::string error;
+  CHECK(e88::LoadConfig(options, 1, config, report, error));
+  monitor::HistRegistry registry;
+  monitor::Engine engine(registry, monitor::Engine::Options{1, {0x2b}});
+  auto mod = std::make_unique<e88::E88Module>(std::move(config));
+  auto* e = mod.get();
+  engine.Add(std::move(mod));
+  engine.Book();
+  engine.BeginRun(monitor::RunInfo{1});
+  const std::uint32_t f0 = 0x700000;
+  auto frame = [&](std::uint32_t id, std::vector<std::uint64_t> hits) {
+    return ndatest::BuildTimeFrame(id, {Frame(kFem, ::SubTimeFrame::TDC64H, id, hits)});
+  };
+  // SC pair (ch 0, 1) mean 1005. MRPC pair (ch 4, 5): mean 1030 (difference +25: coincidence), then mean 1305 (+300:
+  // outside the range of the histogram and the window), then only one end.
+  auto tf0 = frame(f0, {Hit(0, 1000), Hit(1, 1010), Hit(4, 1020), Hit(5, 1040)});
+  auto tf1 = frame(f0 + 1, {Hit(0, 1000), Hit(1, 1010), Hit(4, 1300), Hit(5, 1310)});
+  auto tf2 = frame(f0 + 2, {Hit(0, 1000), Hit(1, 1010), Hit(4, 1020)});
+  auto tf3 = frame(f0 + 3, {Hit(4, 1020), Hit(5, 1040)});  // MRPC pair, no SC pair
+  for (const auto* tf : {&tf0, &tf1, &tf2, &tf3}) {
+    CHECK(engine.Process(reinterpret_cast<const std::uint8_t*>(tf->data()), ndatest::Bytes(*tf)));
+  }
+  const TH1D* d = e->MrpcMinusSc();
+  CHECK_EQ(d->GetEntries(), 1.0);                       // only the +25 ns difference is inside the range
+  CHECK_EQ(d->GetBinContent(const_cast<TH1D*>(d)->FindBin(25.5)), 1.0);
+  const TH1D* c = e->ScMrpcTf();
+  CHECK_EQ(c->GetBinContent(1), 4.0);                    // time frames
+  CHECK_EQ(c->GetBinContent(2), 2.0);                    // with an SC pair and an MRPC pair (tf0, tf1)
+  CHECK_EQ(c->GetBinContent(3), 1.0);                    // with a coincidence (tf0)
+  CHECK(std::string(e->MrpcMinusSc()->GetName()) == "mrpc_minus_sc_pair");
+  engine.EndRun();
+}
+
 }  // namespace
 
 int main() {
@@ -354,6 +396,7 @@ int main() {
   TestSha256();
   TestRecordDecoding();
   TestModule();
+  TestScMrpc();
   std::system(("rm -rf " + gDir).c_str());
   if (gFailures) {
     std::cerr << gFailures << " check(s) failed\n";

@@ -180,6 +180,24 @@ void E88Module::Book(monitor::HistRegistry& r) {
   fEventIdStep = r.Book1D(t, "event_id_step", "Event id step between B2TT records (same spill);step;records", 13,
                           -2.5, 10.5);
 
+  // Selection of the SC and MRPC coincidence filter: an SC pair and an MRPC pair (each the mean time of the up and down of a
+  // counter, the counters of a detector ORed) whose mean times differ by a value in the window e88sw_mrpc.
+  const std::string sm = "E88/SC_MRPC";
+  {
+    const double lo = fConfig.settings.Number("window.SC_MRPC", 0, -200), hi = fConfig.settings.Number("window.SC_MRPC", 1, 200);
+    fMrpcMinusSc = r.Book1D(sm, "mrpc_minus_sc_pair", "MRPC pair - SC pair mean time;#Deltat [ns];pairs",
+                            std::max(50, std::min(2000, static_cast<int>(std::lround(hi - lo)))), lo, hi);
+    fScMrpcTf = r.Book1D(sm, "counts", "Time frames with an SC pair and an MRPC pair;;time frames", 3, 0.5, 3.5);
+    fScMrpcTf->GetXaxis()->SetBinLabel(1, "time frames");
+    fScMrpcTf->GetXaxis()->SetBinLabel(2, "SC pair and MRPC pair");
+    fScMrpcTf->GetXaxis()->SetBinLabel(3, "coincidence (e88sw_mrpc)");
+    fHaveScMrpcWindow = fConfig.settings.Has("e88sw_mrpc");
+    if (fHaveScMrpcWindow) {
+      fScMrpcWindow[0] = fConfig.settings.Number("e88sw_mrpc", 0, -50);
+      fScMrpcWindow[1] = fConfig.settings.Number("e88sw_mrpc", 1, 50);
+    }
+  }
+
   // Selection of the SC coincidence filter: a time frame with an up/down pair in any SC segment.
   const std::string f = "E88/SC pair TF";
   fScPairTf = r.Book1D(f, "counts", "Time frames with an SC up/down pair;;time frames", 2, 0.5, 2.5);
@@ -265,6 +283,7 @@ void E88Module::Process(const format::TimeFrameView& tf, const monitor::FrameCon
     for (auto& v : s.hits) v.clear();
   }
   fOrigins.clear();
+  fMrpcPairs.clear();
   fT1Times.clear();
   fRecordTimes.clear();
 
@@ -304,10 +323,29 @@ void E88Module::Process(const format::TimeFrameView& tf, const monitor::FrameCon
         s.pairs->Fill(seg);
         s.pairDt->Fill(seg, bestDt);
         if (isSc) fOrigins.push_back(0.5 * (ha.t + b[best].t));
+        else if (planes[pi].detector == "MRPC") fMrpcPairs.push_back(0.5 * (ha.t + b[best].t));
       }
     }
   }
   std::sort(fOrigins.begin(), fOrigins.end());
+  std::sort(fMrpcPairs.begin(), fMrpcPairs.end());
+
+  // MRPC pairs against SC pairs: the distribution of the mean-time difference and the coincidences of the filter.
+  fScMrpcTf->Fill(1);
+  if (!fOrigins.empty() && !fMrpcPairs.empty()) {
+    fScMrpcTf->Fill(2);
+    const double wlo = fMrpcMinusSc->GetXaxis()->GetXmin(), whi = fMrpcMinusSc->GetXaxis()->GetXmax();
+    bool coincidence = false;
+    for (double m : fMrpcPairs) {
+      for (auto it = std::lower_bound(fOrigins.begin(), fOrigins.end(), m - whi); it != fOrigins.end() && *it <= m - wlo; ++it)
+        fMrpcMinusSc->Fill(m - *it);
+      if (fHaveScMrpcWindow && !coincidence) {
+        const auto c = std::lower_bound(fOrigins.begin(), fOrigins.end(), m - fScMrpcWindow[1]);
+        coincidence = c != fOrigins.end() && *c <= m - fScMrpcWindow[0];
+      }
+    }
+    if (coincidence) fScMrpcTf->Fill(3);
+  }
 
   // Selection of the SC coincidence filter: any SC pair in this time frame.
   const bool scPair = !fOrigins.empty();
