@@ -1,5 +1,7 @@
 #include "modules/ChannelModule.hh"
 
+#include <cmath>
+
 #include <TH1D.h>
 #include <TH2D.h>
 
@@ -60,6 +62,7 @@ ChannelModule::FemData& ChannelModule::Get(std::uint32_t femId, std::uint32_t fe
   d->leadingAtLastUpdate.assign(d->nChannels, 0);
   d->pendingKind.assign(d->nChannels, 0);
   d->pendingTdc.assign(d->nChannels, 0);
+  d->pendingFrame.assign(d->nChannels, 0);
   const std::string label = FemLabel(femId);
   const std::string folder = "Channels/" + label;
   const int n = d->nChannels;
@@ -102,26 +105,45 @@ void ChannelModule::Flush(FemData& d) {
   }
 }
 
-// One edge word of a channel without a ToT of its own. It closes the pending edge of the opposite kind into a pair, and replaces
-// (and so leaves unpaired) a pending edge of the same kind.
-void ChannelModule::Pair(FemData& d, std::uint32_t channel, bool leading, std::uint32_t tdc, double unit) {
+// Called at the start of a heartbeat frame with its number (-1: not known). A word that waits for its partner is kept for the
+// next frame only: from older frames, or when the frame number is not known, it is left unpaired.
+void ChannelModule::Age(FemData& d, std::int64_t frame) {
+  for (int ch = 0; ch < d.nChannels; ++ch) {
+    if (d.pendingKind[ch] == 0) continue;
+    const std::int64_t gap = frame < 0 ? 2 : static_cast<std::int64_t>((static_cast<std::uint32_t>(frame) - d.pendingFrame[ch]) & 0xFFFFFF);
+    if (gap <= 1) continue;
+    ++(d.pendingKind[ch] == 1 ? d.unpairedLeading : d.unpairedTrailing);
+    d.kinds->Fill(d.pendingKind[ch] == 1 ? kBinUnpairedLeading : kBinUnpairedTrailing);
+    d.pendingKind[ch] = 0;
+  }
+}
+
+// One edge word of a channel without a ToT of its own, in heartbeat frame `frame` (-1: not known). It closes the pending word of
+// the opposite kind into a pair when the two are within the window, and otherwise replaces the pending word (which is then
+// left unpaired).
+void ChannelModule::Pair(FemData& d, std::uint32_t channel, bool leading, std::uint32_t tdc, std::int64_t frame, double unit) {
+  constexpr double kFrameTicks = 536870912.0;  // 2^29: the time fields span one heartbeat frame
   const std::uint8_t kind = leading ? 1 : 2;
   std::uint8_t& pending = d.pendingKind[channel];
   if (pending != 0 && pending != kind) {
-    const std::int64_t lead = leading ? tdc : d.pendingTdc[channel];
-    const std::int64_t trail = leading ? d.pendingTdc[channel] : tdc;
-    const double dt = static_cast<double>(trail - lead) * unit;
-    d.pairDt->Fill(channel, dt);
-    if (pending == 1) {
-      ++d.pairsLeadingFirst;
-      d.kinds->Fill(kBinPairLeadingFirst);
-      if (dt > 0) d.tot->Fill(channel, dt);
-    } else {
-      ++d.pairsTrailingFirst;
-      d.kinds->Fill(kBinPairTrailingFirst);
+    // Without a frame number nothing is carried over (the pending words are left unpaired at the end of the frame), so they are from this frame.
+    const std::int64_t gap = frame < 0 ? 0 : static_cast<std::int64_t>((static_cast<std::uint32_t>(frame) - d.pendingFrame[channel]) & 0xFFFFFF);
+    // time of this word minus time of the pending word, in ticks; the pending word is at most one frame older
+    const double since = static_cast<double>(tdc) + static_cast<double>(gap) * kFrameTicks - static_cast<double>(d.pendingTdc[channel]);
+    if (gap <= 1 && std::abs(since * unit) <= fOptions.pairWindowNs) {
+      const double dt = (leading ? -since : since) * unit;  // trailing - leading
+      d.pairDt->Fill(channel, dt);
+      if (pending == 1) {
+        ++d.pairsLeadingFirst;
+        d.kinds->Fill(kBinPairLeadingFirst);
+        if (dt > 0) d.tot->Fill(channel, dt);
+      } else {
+        ++d.pairsTrailingFirst;
+        d.kinds->Fill(kBinPairTrailingFirst);
+      }
+      pending = 0;
+      return;
     }
-    pending = 0;
-    return;
   }
   if (pending == 1) {
     ++d.unpairedLeading;
@@ -132,6 +154,7 @@ void ChannelModule::Pair(FemData& d, std::uint32_t channel, bool leading, std::u
   }
   pending = kind;
   d.pendingTdc[channel] = tdc;
+  d.pendingFrame[channel] = frame < 0 ? 0 : static_cast<std::uint32_t>(frame);
 }
 
 void ChannelModule::Process(const format::TimeFrameView& tf, const monitor::FrameContext& ctx) {
@@ -144,6 +167,13 @@ void ChannelModule::Process(const format::TimeFrameView& tf, const monitor::Fram
     const double unit = format::TdcUnitNs(d.kind);
     const bool pairing = d.kind == format::TdcKind::kHighResolution;
     for (const auto& hbf : stf.frames) {
+      std::int64_t frameNumber = -1;
+      if (pairing) {
+        const std::size_t n = hbf.nWords;
+        if (n >= 2 && format::HeadOf(hbf.words[n - 2]) == format::kHeartbeat1 && format::HeadOf(hbf.words[n - 1]) == format::kHeartbeat2)
+          frameNumber = format::DecodeHeartbeat1(hbf.words[n - 2]).frameNumber;
+        Age(d, frameNumber);
+      }
       stream.ForEach(hbf, [&](std::uint64_t w, format::WordRole role, std::size_t) {
         if (role != format::WordRole::kWord) return;
         const std::uint8_t head = format::HeadOf(w);
@@ -157,7 +187,7 @@ void ChannelModule::Process(const format::TimeFrameView& tf, const monitor::Fram
         if (!hit.leading) {
           ++d.trailing[hit.channel];
           d.kinds->Fill(kBinTrailing);
-          if (pairing) Pair(d, hit.channel, false, hit.tdc, unit);
+          if (pairing) Pair(d, hit.channel, false, hit.tdc, frameNumber, unit);
           return;
         }
         ++d.leading[hit.channel];
@@ -166,12 +196,12 @@ void ChannelModule::Process(const format::TimeFrameView& tf, const monitor::Fram
         if (hit.tot == 0) {
           ++d.leadingWithoutTot;
           d.kinds->Fill(kBinLeadingWithoutTot);
-          if (pairing) Pair(d, hit.channel, true, hit.tdc, unit);
+          if (pairing) Pair(d, hit.channel, true, hit.tdc, frameNumber, unit);
         } else {
           d.tot->Fill(hit.channel, hit.tot * unit);
         }
       });
-      if (pairing) Flush(d);
+      if (pairing && frameNumber < 0) Flush(d);
     }
   }
 }

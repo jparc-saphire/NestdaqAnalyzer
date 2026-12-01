@@ -121,10 +121,11 @@ void TestPairsWithoutTot() {
                   Leading(9, 0, T(5000)), Leading(9, 0, T(5010)), Trailing(9, T(5040)),   // first leading unpaired, second pairs
                   Leading(11, 25, T(6000))})}));                                          // ToT given by the firmware: untouched
   const auto& c = s.channels->Fem(0);
+  // Words that wait for a partner (ch 7 leading, ch 8 trailing) are kept for the next frame, so they are not counted yet.
   CHECK_EQ(c.pairsLeadingFirst, std::uint64_t{2});
   CHECK_EQ(c.pairsTrailingFirst, std::uint64_t{1});
-  CHECK_EQ(c.unpairedLeading, std::uint64_t{2});
-  CHECK_EQ(c.unpairedTrailing, std::uint64_t{1});
+  CHECK_EQ(c.unpairedLeading, std::uint64_t{1});
+  CHECK_EQ(c.unpairedTrailing, std::uint64_t{0});
   CHECK_EQ(c.leading[5], std::uint64_t{1});   // the existing counters are unchanged
   CHECK_EQ(c.trailing[5], std::uint64_t{1});
   CHECK_EQ(c.leadingWithoutTot, std::uint64_t{5});
@@ -132,11 +133,43 @@ void TestPairsWithoutTot() {
   CHECK_EQ(static_cast<int>(c.pairDt->GetEntries()), 3);
   CHECK(std::abs(c.pairDt->GetMean(2) - (30 - 30 + 30) / 3.0) < 1.0);
   CHECK(std::abs(c.tot->GetBinContent(c.tot->FindBin(5.5, 30.5)) - 1) < 1e-9);
-  // Pairs do not cross heartbeat frames and the next run starts clean.
-  s.Feed(ndatest::BuildTimeFrame(11, {Frame(kFemA, 11, {Trailing(5, T(100))})}));
-  CHECK_EQ(c.unpairedTrailing, std::uint64_t{2});
+  // A frame that does not follow (12 after 10) leaves them unpaired.
+  s.Feed(ndatest::BuildTimeFrame(12, {Frame(kFemA, 12, {})}));
+  CHECK_EQ(c.unpairedLeading, std::uint64_t{2});
+  CHECK_EQ(c.unpairedTrailing, std::uint64_t{1});
+  // The next run starts clean.
   s.engine.BeginRun(monitor::RunInfo{2});
   CHECK_EQ(c.pairsLeadingFirst, std::uint64_t{0});
+}
+
+// A pair can be split by the end of a heartbeat frame, also between two time frames; the time of the second word is counted from the
+// start of the first frame. Words further apart than the window, or with a frame between them, are not a pair.
+void TestPairsAcrossFrames() {
+  Setup s;
+  const auto T = [](double ns) { return static_cast<std::uint32_t>(ns * 1024); };
+  const double kFrameNs = 524288;
+  using ndatest::Leading;
+  using ndatest::Trailing;
+  // Frame 20 ends with a leading word (ch 5) and a trailing word (ch 6); frame 21 starts with their partners.
+  s.Feed(ndatest::BuildTimeFrame(20, {Frame(kFemA, 20, {Leading(5, 0, T(kFrameNs - 10)), Trailing(6, T(kFrameNs - 5))})}));
+  s.Feed(ndatest::BuildTimeFrame(21, {Frame(kFemA, 21, {Trailing(5, T(20)), Leading(6, 0, T(35))})}));
+  const auto& c = s.channels->Fem(0);
+  CHECK_EQ(c.pairsLeadingFirst, std::uint64_t{1});    // ch 5: 20 + 10 = 30 ns
+  CHECK_EQ(c.pairsTrailingFirst, std::uint64_t{1});   // ch 6: -(35 + 5) = -40 ns
+  CHECK(std::abs(c.pairDt->GetMean(2) - (30.0 - 40.0) / 2) < 1.0);
+  CHECK_EQ(c.unpairedLeading + c.unpairedTrailing, std::uint64_t{0});
+  CHECK_EQ(static_cast<int>(c.tot->GetEntries()), 1);
+  // Inside one frame: 600 ns apart is outside the window of 500 ns, both stay unpaired (the second becomes the pending word).
+  s.Feed(ndatest::BuildTimeFrame(22, {Frame(kFemA, 22, {Leading(7, 0, T(1000)), Trailing(7, T(1600)), Leading(8, 0, T(2000)), Trailing(8, T(2400))})}));
+  CHECK_EQ(c.pairsLeadingFirst, std::uint64_t{2});     // ch 8 (400 ns) pairs
+  CHECK_EQ(c.unpairedLeading, std::uint64_t{1});       // ch 7 leading
+  // The trailing word of ch 7 waits; frame 24 (23 is missing) leaves it unpaired, and a word in frame 23 would not meet it.
+  s.Feed(ndatest::BuildTimeFrame(24, {Frame(kFemA, 24, {Leading(7, 0, T(10))})}));
+  CHECK_EQ(c.unpairedTrailing, std::uint64_t{1});
+  CHECK_EQ(c.pairsTrailingFirst, std::uint64_t{1});
+  // A frame without delimiters carries nothing over: its words pair inside the frame only.
+  s.Feed(ndatest::BuildTimeFrame(30, {ndatest::Stf{kFemA, ::SubTimeFrame::TDC64H, 0, -1, {{Leading(9, 0, T(100)), Trailing(9, T(130))}}}}));
+  CHECK_EQ(c.pairsLeadingFirst, std::uint64_t{3});
 }
 
 void TestFlagsAndExpected() {
@@ -186,6 +219,7 @@ int main() {
   TestFemLabels();
   TestCountsAndContinuity();
   TestPairsWithoutTot();
+  TestPairsAcrossFrames();
   TestFlagsAndExpected();
   TestSamplingDoesNotCountGaps();
   TestMalformed();
