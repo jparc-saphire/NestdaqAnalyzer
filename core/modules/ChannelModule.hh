@@ -1,5 +1,9 @@
 // Generic per-channel monitor (no channel map needed): hit pattern, rate, ToT and time within the
 // heartbeat frame for every (module, channel), with warnings for hot channels and channels that went silent.
+// With the high-resolution firmware without ToT (leading words with a ToT field of 0 and separate trailing words) the ToT is
+// made here: a leading word and the next trailing word of the same channel in the same heartbeat frame form a pair, and
+// trailing - leading is the ToT. A trailing word that comes before the leading word of its pulse (a signal of the opposite
+// polarity without the polarity inversion of the mezzanine) is counted and shown in the signed time difference.
 #pragma once
 
 #include <cstdint>
@@ -27,6 +31,9 @@ class ChannelModule : public monitor::Module {
     double totMaxNsLow = 2000;   // ToT axis for low-resolution TDCs [ns]
     int totBins = 250;
     int timeBins = 512;          // time within the heartbeat frame
+    double pairDtMinNs = -250;   // signed trailing - leading time difference axis [ns]
+    double pairDtMaxNs = 500;
+    int pairDtBins = 300;
     double hotFactor = 10;       // hot: rate above this many times the median of active channels
     double silentMinRateHz = 1;  // silent: a channel above this rate got no hit since the last update
     double silentMinSeconds = 2; // ... provided at least this much data time passed since the last update
@@ -40,6 +47,13 @@ class ChannelModule : public monitor::Module {
     std::vector<std::uint64_t> trailing;  // per channel
     std::vector<std::uint64_t> leadingAtLastUpdate;
     std::uint64_t leadingWithoutTot = 0;
+    // Words without ToT (see above): pairs in the order leading, trailing (ToT made) and trailing, leading; words with no partner.
+    std::uint64_t pairsLeadingFirst = 0;
+    std::uint64_t pairsTrailingFirst = 0;
+    std::uint64_t unpairedLeading = 0;
+    std::uint64_t unpairedTrailing = 0;
+    std::vector<std::uint8_t> pendingKind;  // per channel: 0 none, 1 leading, 2 trailing (in the current heartbeat frame)
+    std::vector<std::uint32_t> pendingTdc;
     std::uint64_t frames = 0;
     std::uint64_t framesAtLastUpdate = 0;
     std::vector<std::uint32_t> silentChannels;  // found at the last update
@@ -47,6 +61,7 @@ class ChannelModule : public monitor::Module {
     TH1D* hitPattern = nullptr;
     TH1D* rate = nullptr;
     TH2D* tot = nullptr;
+    TH2D* pairDt = nullptr;  // channel vs trailing - leading [ns], signed
     TH2D* time = nullptr;
     TH1D* kinds = nullptr;
   };
@@ -64,6 +79,8 @@ class ChannelModule : public monitor::Module {
 
  private:
   FemData& Get(std::uint32_t femId, std::uint32_t femType);
+  void Pair(FemData& d, std::uint32_t channel, bool leading, std::uint32_t tdc, double unit);
+  static void Flush(FemData& d);
 
   Options fOptions;
   monitor::HistRegistry* fRegistry = nullptr;

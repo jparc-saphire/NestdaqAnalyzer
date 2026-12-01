@@ -1,6 +1,8 @@
 // Unit tests of the monitor engine and the generic modules.
+#include <TH2.h>
 #include <TROOT.h>
 
+#include <cmath>
 #include <memory>
 
 #include "Builder.hh"
@@ -104,6 +106,39 @@ void TestCountsAndContinuity() {
   CHECK_EQ(cb.leadingWithoutTot, std::uint64_t{3});
 }
 
+// Words of the firmware without ToT: the ToT is made from a leading word and the next trailing word of the channel.
+void TestPairsWithoutTot() {
+  Setup s;
+  const auto T = [](double ns) { return static_cast<std::uint32_t>(ns * 1024); };
+  using ndatest::Leading;
+  using ndatest::Trailing;
+  s.Feed(ndatest::BuildTimeFrame(
+      10, {Frame(kFemA, 10,
+                 {Leading(5, 0, T(1000)), Trailing(5, T(1030)),                           // pair, leading first: ToT 30 ns
+                  Trailing(6, T(2000)), Leading(6, 0, T(2030)),                           // pair, trailing first: -30 ns
+                  Leading(7, 0, T(3000)),                                                 // no trailing
+                  Trailing(8, T(4000)),                                                   // no leading
+                  Leading(9, 0, T(5000)), Leading(9, 0, T(5010)), Trailing(9, T(5040)),   // first leading unpaired, second pairs
+                  Leading(11, 25, T(6000))})}));                                          // ToT given by the firmware: untouched
+  const auto& c = s.channels->Fem(0);
+  CHECK_EQ(c.pairsLeadingFirst, std::uint64_t{2});
+  CHECK_EQ(c.pairsTrailingFirst, std::uint64_t{1});
+  CHECK_EQ(c.unpairedLeading, std::uint64_t{2});
+  CHECK_EQ(c.unpairedTrailing, std::uint64_t{1});
+  CHECK_EQ(c.leading[5], std::uint64_t{1});   // the existing counters are unchanged
+  CHECK_EQ(c.trailing[5], std::uint64_t{1});
+  CHECK_EQ(c.leadingWithoutTot, std::uint64_t{5});
+  CHECK_EQ(static_cast<int>(c.tot->GetEntries()), 3);   // two made from pairs and the one of the firmware
+  CHECK_EQ(static_cast<int>(c.pairDt->GetEntries()), 3);
+  CHECK(std::abs(c.pairDt->GetMean(2) - (30 - 30 + 30) / 3.0) < 1.0);
+  CHECK(std::abs(c.tot->GetBinContent(c.tot->FindBin(5.5, 30.5)) - 1) < 1e-9);
+  // Pairs do not cross heartbeat frames and the next run starts clean.
+  s.Feed(ndatest::BuildTimeFrame(11, {Frame(kFemA, 11, {Trailing(5, T(100))})}));
+  CHECK_EQ(c.unpairedTrailing, std::uint64_t{2});
+  s.engine.BeginRun(monitor::RunInfo{2});
+  CHECK_EQ(c.pairsLeadingFirst, std::uint64_t{0});
+}
+
 void TestFlagsAndExpected() {
   Setup s(1, {kFemA, kFemB});
   s.Feed(ndatest::BuildTimeFrame(1, {Frame(kFemA, 1, {}, 0x0200)}, 2, ::TimeFrame::TF_INCOMPLETE));
@@ -150,6 +185,7 @@ int main() {
   gROOT->SetBatch(true);
   TestFemLabels();
   TestCountsAndContinuity();
+  TestPairsWithoutTot();
   TestFlagsAndExpected();
   TestSamplingDoesNotCountGaps();
   TestMalformed();

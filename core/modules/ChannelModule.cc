@@ -11,7 +11,15 @@
 namespace nda::modules {
 
 namespace {
-enum KindBin { kBinLeading = 1, kBinTrailing, kBinLeadingWithoutTot };
+enum KindBin {
+  kBinLeading = 1,
+  kBinTrailing,
+  kBinLeadingWithoutTot,
+  kBinPairLeadingFirst,
+  kBinPairTrailingFirst,
+  kBinUnpairedLeading,
+  kBinUnpairedTrailing
+};
 
 std::string ChannelList(const std::vector<std::uint32_t>& channels) {
   std::ostringstream os;
@@ -32,6 +40,8 @@ void ChannelModule::BeginRun(const monitor::RunInfo&) {
     std::fill(d->trailing.begin(), d->trailing.end(), 0);
     std::fill(d->leadingAtLastUpdate.begin(), d->leadingAtLastUpdate.end(), 0);
     d->leadingWithoutTot = d->frames = d->framesAtLastUpdate = 0;
+    d->pairsLeadingFirst = d->pairsTrailingFirst = d->unpairedLeading = d->unpairedTrailing = 0;
+    std::fill(d->pendingKind.begin(), d->pendingKind.end(), 0);
     d->silentChannels.clear();
     d->hotChannels.clear();
   }
@@ -48,6 +58,8 @@ ChannelModule::FemData& ChannelModule::Get(std::uint32_t femId, std::uint32_t fe
   d->leading.assign(d->nChannels, 0);
   d->trailing.assign(d->nChannels, 0);
   d->leadingAtLastUpdate.assign(d->nChannels, 0);
+  d->pendingKind.assign(d->nChannels, 0);
+  d->pendingTdc.assign(d->nChannels, 0);
   const std::string label = FemLabel(femId);
   const std::string folder = "Channels/" + label;
   const int n = d->nChannels;
@@ -58,15 +70,68 @@ ChannelModule::FemData& ChannelModule::Get(std::uint32_t femId, std::uint32_t fe
   fRegistry->MarkInstant(d->rate);
   d->tot = fRegistry->Book2D(folder, "tot", (label + " ToT;channel;ToT [ns]").c_str(), n, 0, n, fOptions.totBins, 0,
                              totMax);
+  d->pairDt = fRegistry->Book2D(folder, "pair_dt",
+                                (label + " trailing - leading of the same channel (words without ToT);channel;trailing - leading [ns]").c_str(), n, 0,
+                                n, fOptions.pairDtBins, fOptions.pairDtMinNs, fOptions.pairDtMaxNs);
   d->time = fRegistry->Book2D(folder, "time_in_frame",
                               (label + " leading edge time in the heartbeat frame;channel;time [#mus]").c_str(), n, 0,
                               n, fOptions.timeBins, 0, frameUs);
-  d->kinds = fRegistry->Book1D(folder, "edge_kinds", (label + " TDC words;;words").c_str(), 3, 0.5, 3.5);
+  d->kinds = fRegistry->Book1D(folder, "edge_kinds", (label + " TDC words;;words").c_str(), 7, 0.5, 7.5);
   d->kinds->GetXaxis()->SetBinLabel(kBinLeading, "leading");
   d->kinds->GetXaxis()->SetBinLabel(kBinTrailing, "trailing");
   d->kinds->GetXaxis()->SetBinLabel(kBinLeadingWithoutTot, "leading, ToT = 0");
+  d->kinds->GetXaxis()->SetBinLabel(kBinPairLeadingFirst, "pair: leading, trailing");
+  d->kinds->GetXaxis()->SetBinLabel(kBinPairTrailingFirst, "pair: trailing, leading");
+  d->kinds->GetXaxis()->SetBinLabel(kBinUnpairedLeading, "leading, no trailing");
+  d->kinds->GetXaxis()->SetBinLabel(kBinUnpairedTrailing, "trailing, no leading");
   fData.push_back(std::move(d));
   return *fData.back();
+}
+
+void ChannelModule::Flush(FemData& d) {
+  for (int ch = 0; ch < d.nChannels; ++ch) {
+    if (d.pendingKind[ch] == 0) continue;
+    if (d.pendingKind[ch] == 1) {
+      ++d.unpairedLeading;
+      d.kinds->Fill(kBinUnpairedLeading);
+    } else {
+      ++d.unpairedTrailing;
+      d.kinds->Fill(kBinUnpairedTrailing);
+    }
+    d.pendingKind[ch] = 0;
+  }
+}
+
+// One edge word of a channel without a ToT of its own. It closes the pending edge of the opposite kind into a pair, and replaces
+// (and so leaves unpaired) a pending edge of the same kind.
+void ChannelModule::Pair(FemData& d, std::uint32_t channel, bool leading, std::uint32_t tdc, double unit) {
+  const std::uint8_t kind = leading ? 1 : 2;
+  std::uint8_t& pending = d.pendingKind[channel];
+  if (pending != 0 && pending != kind) {
+    const std::int64_t lead = leading ? tdc : d.pendingTdc[channel];
+    const std::int64_t trail = leading ? d.pendingTdc[channel] : tdc;
+    const double dt = static_cast<double>(trail - lead) * unit;
+    d.pairDt->Fill(channel, dt);
+    if (pending == 1) {
+      ++d.pairsLeadingFirst;
+      d.kinds->Fill(kBinPairLeadingFirst);
+      if (dt > 0) d.tot->Fill(channel, dt);
+    } else {
+      ++d.pairsTrailingFirst;
+      d.kinds->Fill(kBinPairTrailingFirst);
+    }
+    pending = 0;
+    return;
+  }
+  if (pending == 1) {
+    ++d.unpairedLeading;
+    d.kinds->Fill(kBinUnpairedLeading);
+  } else if (pending == 2) {
+    ++d.unpairedTrailing;
+    d.kinds->Fill(kBinUnpairedTrailing);
+  }
+  pending = kind;
+  d.pendingTdc[channel] = tdc;
 }
 
 void ChannelModule::Process(const format::TimeFrameView& tf, const monitor::FrameContext& ctx) {
@@ -77,6 +142,7 @@ void ChannelModule::Process(const format::TimeFrameView& tf, const monitor::Fram
     auto& d = Get(stf.header->femId, stf.header->femType);
     if (d.kind == format::TdcKind::kUnknown) continue;
     const double unit = format::TdcUnitNs(d.kind);
+    const bool pairing = d.kind == format::TdcKind::kHighResolution;
     for (const auto& hbf : stf.frames) {
       stream.ForEach(hbf, [&](std::uint64_t w, format::WordRole role, std::size_t) {
         if (role != format::WordRole::kWord) return;
@@ -91,6 +157,7 @@ void ChannelModule::Process(const format::TimeFrameView& tf, const monitor::Fram
         if (!hit.leading) {
           ++d.trailing[hit.channel];
           d.kinds->Fill(kBinTrailing);
+          if (pairing) Pair(d, hit.channel, false, hit.tdc, unit);
           return;
         }
         ++d.leading[hit.channel];
@@ -99,10 +166,12 @@ void ChannelModule::Process(const format::TimeFrameView& tf, const monitor::Fram
         if (hit.tot == 0) {
           ++d.leadingWithoutTot;
           d.kinds->Fill(kBinLeadingWithoutTot);
+          if (pairing) Pair(d, hit.channel, true, hit.tdc, unit);
         } else {
           d.tot->Fill(hit.channel, hit.tot * unit);
         }
       });
+      if (pairing) Flush(d);
     }
   }
 }
