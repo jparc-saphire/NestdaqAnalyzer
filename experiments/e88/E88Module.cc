@@ -81,7 +81,7 @@ std::string T1LeadingOptions::Text() const {
      << "tot_vs_time positive reconstructed ToT only in ns\n"
      << "tot_definition t(next 0x0D) - t(0x0B) on the same channel\n"
      << "tot_pairing within one heartbeat frame with latest start retained\n"
-     << "tot_axis_ns 0 500 250\n"
+     << "tot_axis_ns -10 500 250\n"
      << "sc_range_ns " << scMinNs << " " << scMaxNs << "\n"
      << "mrpc_range_ns " << mrpcMinNs << " " << mrpcMaxNs << "\n"
      << "bin_ns " << binNs << "\n"
@@ -176,7 +176,7 @@ void E88Module::Book(monitor::HistRegistry& r) {
     state.hist = r.Book1D(folder + "/t1_minus_leading", name, title, bins, lo, hi);
     const std::string totTitle = DisplayFolder(plane) + " " + channel.name + " ToT vs T1 - leading time;"
                                  "T1 - leading time [ns];ToT [ns];combinations";
-    state.totVsTime = r.Book2D(folder + "/tot_vs_t1_minus_leading", name, totTitle, bins, lo, hi, 250, 0, 500);
+    state.totVsTime = r.Book2D(folder + "/tot_vs_t1_minus_leading", name, totTitle, bins, lo, hi, 250, -10, 500);
     state.totVsTime->SetOption("COLZ");
   }
   const auto& planes = fConfig.detectors.planes;
@@ -207,7 +207,7 @@ void E88Module::Book(monitor::HistRegistry& r) {
       const std::string what = twoSided ? " " + sideName : "";
       TH1D* h = r.Book1D(folder, "hits" + suffix, L + what + " leading edges, no coincidence;;hits", p.nSegments, 0,
                          p.nSegments);
-      TH2D* t = r.Book2D(folder, "tot" + suffix, L + what + " ToT;;ToT [ns]", p.nSegments, 0, p.nSegments, 250, 0, 500);
+      TH2D* t = r.Book2D(folder, "tot" + suffix, L + what + " ToT;;ToT [ns]", p.nSegments, 0, p.nSegments, 250, -10, 500);
       TH2D* d = r.Book2D(folder, "dt_sc_meantime" + suffix, L + what + " time - nearest SC mean time;;#Deltat [ns]",
                          p.nSegments, 0, p.nSegments, bins, lo, hi);
       for (TH1* x : {static_cast<TH1*>(h), static_cast<TH1*>(t), static_cast<TH1*>(d)}) {
@@ -291,7 +291,7 @@ void E88Module::Book(monitor::HistRegistry& r) {
                                quantity + " [ns];combinations", bins, lo, hi);
       state.time[sc]->SetStats(false);
       state.totVsTime[sc] = r.Book2D(folder + "/tot_vs_" + path, name, channel.name + " ToT vs " + quantity + ";" +
-                                    quantity + " [ns];MRPC ToT [ns];combinations", bins, lo, hi, 250, 0, 500);
+                                    quantity + " [ns];MRPC ToT [ns];combinations", bins, lo, hi, 250, -10, 500);
       state.totVsTime[sc]->SetOption("COLZ");
     }
   }

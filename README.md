@@ -177,7 +177,7 @@ hits or pairs across time frames. Heartbeat offsets within a time frame are incl
 The time range and binning match `E88/SC_MRPC/mrpc_minus_sc_pair`: `window.SC_MRPC` in the settings file,
 default -200 to 200 ns with 400 bins. SC1 and SC2 references are kept separate, and channels are listed in
 ascending channel number order. The horizontal axis of the two dimensional distributions is the time
-difference; the vertical axis is that MRPC pulse's reconstructed ToT in ns, with 250 bins from 0 to 500 ns.
+difference; the vertical axis is that MRPC pulse's reconstructed ToT in ns, with 250 bins from -10 to 500 ns.
 Only positive ToT values enter these correlations; hits without ToT still enter the one dimensional plots.
 ToT values at or above 500 ns enter overflow. At the defaults the two new correlations together use about
 1.6 MB per MRPC channel for bin contents. The time differences are uncorrected and ToT is not converted to
@@ -210,7 +210,7 @@ not events. The channel named `T1` in the channel map supplies the reference; a 
 
 The matching two dimensional distributions are `Channels/<IP>/tot_vs_t1_minus_leading/chNN`.
 The horizontal axis is `T1 - leading time [ns]` in both distributions. The vertical axis of the two dimensional
-distribution is `ToT [ns]`, with 250 bins from 0 to 500 ns, matching the detector ToT plots. It uses the same
+distribution is `ToT [ns]`, with 250 bins from -10 to 500 ns, matching the detector ToT plots. It uses the same
 T1 and hit combinations but requires a positive ToT reconstructed from the edge pair. Hits without ToT remain
 in the one dimensional distribution only. ToT values at or above 500 ns go into overflow. There is no additional
 ToT window or opposite side coincidence cut. Both folders list channels in ascending channel number order.

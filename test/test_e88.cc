@@ -638,7 +638,7 @@ void TestT1LeadingAgainstAllPairs() {
     s.FeedHits(frame, words);
   }
   TH1D expected("expected", "", 2000, -1000, 1000);
-  TH2D expectedTot("expected_tot", "", 2000, -1000, 1000, 250, 0, 500);
+  TH2D expectedTot("expected_tot", "", 2000, -1000, 1000, 250, -10, 500);
   for (double t1 : triggers) for (const auto& hit : hits) {
     const double dt = t1 - hit.first;
     if (dt >= -1000 && dt < 1000) {
