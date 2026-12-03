@@ -95,6 +95,8 @@ E88Module::E88Module(E88Config config) : fConfig(std::move(config)) {
   }
   for (std::size_t i = 0; i < fConfig.channels.channels.size(); ++i) {
     if (fConfig.channels.channels[i].name == "T1") fT1 = static_cast<int>(i);
+    if (fConfig.channels.channels[i].name == "SC-OR") fScOr = static_cast<int>(i);
+    if (fConfig.channels.channels[i].name == "MRPC-OR") fMrpcOr = static_cast<int>(i);
   }
   fChannelHits.assign(fConfig.channels.channels.size(), 0);
 }
@@ -208,6 +210,43 @@ void E88Module::Book(monitor::HistRegistry& r) {
   r.MarkInstant(fScPairTfFraction);
   fScPairTfFraction->SetCanExtend(TH1::kXaxis);
 
+  // Whether the noise lets the selections work. Settings analysis_signal and analysis_sideband (ns, relative to the SC pair time).
+  const std::string a = "DAQ/analysis";
+  fSignalNs[0] = fConfig.settings.Number("analysis_signal", 0, fSignalNs[0]);
+  fSignalNs[1] = fConfig.settings.Number("analysis_signal", 1, fSignalNs[1]);
+  fSidebandNs[0] = fConfig.settings.Number("analysis_sideband", 0, fSidebandNs[0]);
+  fSidebandNs[1] = fConfig.settings.Number("analysis_sideband", 1, fSidebandNs[1]);
+  fScPairsPerTf = r.Book1D(a, "sc_pairs_per_tf", "SC up/down pairs per time frame;log_{10}(pairs + 1);time frames", 60, 0, 4);
+  fMrpcPairsPerTf = r.Book1D(a, "mrpc_pairs_per_tf", "MRPC up/down pairs per time frame;log_{10}(pairs + 1);time frames", 60, 0, 4);
+  fPassVsWindow = r.Book1D(a, "pass_fraction_vs_window",
+                           "Time frames with an SC pair and an MRPC pair within the window;|t(MRPC pair) - t(SC pair)| window [ns];fraction", kNumPassWindows, 0,
+                           kNumPassWindows);
+  for (int i = 0; i < kNumPassWindows; ++i) fPassVsWindow->GetXaxis()->SetBinLabel(i + 1, ("#pm" + std::to_string(static_cast<int>(kPassWindowsNs[i])) + " ns").c_str());
+  fPassVsWindow->SetMinimum(0);
+  fPassVsWindow->SetMaximum(1.05);
+  fPassVsTime = r.Book1D(a, "pass_fraction_vs_time", "Fraction of time frames kept by the SC and MRPC coincidence;run time [s];fraction", 600, 0, 600);
+  r.MarkInstant(fPassVsTime);
+  fPassVsTime->SetCanExtend(TH1::kXaxis);
+  fScOrVsTime = r.Book1D(a, "sc_or_vs_time", "SC-OR leading edges;run time [s];edges / s", 600, 0, 600);
+  r.MarkInstant(fScOrVsTime);
+  fScOrVsTime->SetCanExtend(TH1::kXaxis);
+  fMrpcOrVsTime = r.Book1D(a, "mrpc_or_vs_time", "MRPC-OR leading edges;run time [s];edges / s", 600, 0, 600);
+  r.MarkInstant(fMrpcOrVsTime);
+  fMrpcOrVsTime->SetCanExtend(TH1::kXaxis);
+  fT1TfFraction = r.Book1D(a, "t1_tf_fraction_vs_time", "Fraction of time frames with a T1;run time [s];fraction", 600, 0, 600);
+  r.MarkInstant(fT1TfFraction);
+  fT1TfFraction->SetCanExtend(TH1::kXaxis);
+  fExcessVsTime = r.Book1D(a, "excess_vs_time", "Pairs in the signal window above the sidebands;run time [s];pairs / s", 600, 0, 600);
+  r.MarkInstant(fExcessVsTime);
+  fExcessVsTime->SetCanExtend(TH1::kXaxis);
+  fSignificanceVsTime = r.Book1D(a, "significance_vs_time", "Significance of the excess so far;run time [s];#sigma", 600, 0, 600);
+  r.MarkInstant(fSignificanceVsTime);
+  fSignificanceVsTime->SetCanExtend(TH1::kXaxis);
+  fExcessSummary = r.Book1D(a, "excess_summary", "MRPC pair - SC pair: signal window and sidebands;;pairs", 3, 0.5, 3.5);
+  fExcessSummary->GetXaxis()->SetBinLabel(1, "signal window");
+  fExcessSummary->GetXaxis()->SetBinLabel(2, "sidebands (scaled)");
+  fExcessSummary->GetXaxis()->SetBinLabel(3, "excess");
+
   // Records of the B2TT receiver.
   const std::string b = "DAQ/B2TT";
   fB2ttTypes = r.Book1D(b, "record_types", "B2TT records by type;;records", 5, 0.5, 5.5);
@@ -256,6 +295,14 @@ void E88Module::BeginRun(const monitor::RunInfo&) {
   fTimeFrames = 0;
   fTfPerSecond.clear();
   fScPairTfPerSecond.clear();
+  fPassPerSecond.clear();
+  fScOrPerSecond.clear();
+  fMrpcOrPerSecond.clear();
+  fT1TfPerSecond.clear();
+  fSignalPerSecond.clear();
+  fSidebandPerSecond.clear();
+  std::fill(std::begin(fPassWindow), std::end(fPassWindow), 0);
+  fSignalPairs = fSidebandPairs = 0;
   fHaveSequence = fHaveResync = fHaveRecordTime = fSpillComplete = false;
   fSpillTriggers = 0;
 }
@@ -359,6 +406,7 @@ void E88Module::Process(const format::TimeFrameView& tf, const monitor::FrameCon
     ++fCounts.timeFramesWithScPair;
     ++fScPairTfPerSecond[second];
   }
+  AnalyseNoise(second);
 
   // Every hit relative to the nearest SC mean time.
   if (!fOrigins.empty()) {
@@ -446,6 +494,14 @@ void E88Module::CollectFrame(const format::TimeFrameView& tf, const monitor::Fra
           s.sideHits[mc->side]->Fill(mc->segment);
           if (hit.tot > 0) s.tot[mc->side]->Fill(mc->segment, tot);
           if (s.grid) s.grid->Fill(mc->segment % 3, mc->segment / 3);
+          if (index == fScOr || index == fMrpcOr) {
+            const auto sec = static_cast<std::size_t>(runSeconds);
+            if (fScOrPerSecond.size() <= sec) {
+              fScOrPerSecond.resize(sec + 1, 0);
+              fMrpcOrPerSecond.resize(sec + 1, 0);
+            }
+            ++(index == fScOr ? fScOrPerSecond : fMrpcOrPerSecond)[sec];
+          }
           if (index == fT1) {
             fT1Times.push_back(t);
             ++fCounts.t1;
@@ -591,6 +647,45 @@ void E88Module::FinalizePending(double before) {
   flush(fPendingRecords, fRecordsFinalized, fCounts.recordsWithT1);
 }
 
+// Pairs per time frame, the fraction of time frames that the SC and MRPC coincidence keeps, and the signal window of the time
+// difference against its sidebands. Uses the SC pair times fOrigins and the MRPC pair times fMrpcPairs of the time frame.
+void E88Module::AnalyseNoise(std::size_t second) {
+  fScPairsPerTf->Fill(std::log10(static_cast<double>(fOrigins.size()) + 1));
+  fMrpcPairsPerTf->Fill(std::log10(static_cast<double>(fMrpcPairs.size()) + 1));
+  if (fPassPerSecond.size() <= second) {
+    fPassPerSecond.resize(second + 1, 0);
+    fT1TfPerSecond.resize(second + 1, 0);
+    fSignalPerSecond.resize(second + 1, 0);
+    fSidebandPerSecond.resize(second + 1, 0);
+  }
+  if (!fT1Times.empty()) ++fT1TfPerSecond[second];
+  if (fOrigins.empty() || fMrpcPairs.empty()) return;
+  const double lo = fHaveScMrpcWindow ? fScMrpcWindow[0] : -100, hi = fHaveScMrpcWindow ? fScMrpcWindow[1] : 100;
+  const double reach = std::max({kPassWindowsNs[kNumPassWindows - 1], fSidebandNs[1], std::fabs(lo), std::fabs(hi)});
+  double nearest = 1e300;  // smallest |MRPC pair - SC pair| of the time frame, within reach
+  bool kept = false;       // an SC pair and an MRPC pair with a difference inside the window of the filter
+  auto first = fOrigins.begin();  // both lists are sorted: the start of the range only moves forward
+  for (double m : fMrpcPairs) {
+    while (first != fOrigins.end() && *first < m - reach) ++first;
+    for (auto o = first; o != fOrigins.end() && *o <= m + reach; ++o) {
+      const double dt = m - *o;
+      nearest = std::min(nearest, std::fabs(dt));
+      if (dt >= lo && dt <= hi) kept = true;
+      if (dt >= fSignalNs[0] && dt <= fSignalNs[1]) {
+        ++fSignalPairs;
+        ++fSignalPerSecond[second];
+      } else if (std::fabs(dt) >= fSidebandNs[0] && std::fabs(dt) <= fSidebandNs[1]) {
+        ++fSidebandPairs;
+        ++fSidebandPerSecond[second];
+      }
+    }
+  }
+  for (int i = 0; i < kNumPassWindows; ++i) {
+    if (nearest <= kPassWindowsNs[i]) ++fPassWindow[i];
+  }
+  if (kept) ++fPassPerSecond[second];
+}
+
 void E88Module::EndRun() { FinalizePending(1e300); }
 
 void E88Module::Update() {
@@ -611,6 +706,37 @@ void E88Module::Update() {
     if (fTfPerSecond[s] == 0) continue;
     const double fraction = static_cast<double>(fScPairTfPerSecond[s]) / static_cast<double>(fTfPerSecond[s]);
     fScPairTfFraction->SetBinContent(fScPairTfFraction->FindBin(static_cast<double>(s) + 0.5), fraction);
+  }
+
+  const double frames = static_cast<double>(fTimeFrames);
+  for (int i = 0; i < kNumPassWindows; ++i) fPassVsWindow->SetBinContent(i + 1, frames > 0 ? static_cast<double>(fPassWindow[i]) / frames : 0);
+  for (std::size_t s = 0; s < fTfPerSecond.size(); ++s) {
+    if (fTfPerSecond[s] == 0) continue;
+    const double n = static_cast<double>(fTfPerSecond[s]);
+    const int bin = fPassVsTime->FindBin(static_cast<double>(s) + 0.5);
+    fPassVsTime->SetBinContent(bin, static_cast<double>(fPassPerSecond[s]) / n);
+    fT1TfFraction->SetBinContent(bin, static_cast<double>(fT1TfPerSecond[s]) / n);
+  }
+  for (std::size_t s = 0; s < fScOrPerSecond.size(); ++s) {
+    fScOrVsTime->SetBinContent(fScOrVsTime->FindBin(static_cast<double>(s) + 0.5), static_cast<double>(fScOrPerSecond[s]));
+    fMrpcOrVsTime->SetBinContent(fMrpcOrVsTime->FindBin(static_cast<double>(s) + 0.5), static_cast<double>(fMrpcOrPerSecond[s]));
+  }
+  {
+    // Signal window against the sidebands: the sidebands are scaled to the width of the signal window.
+    const double scale = (fSignalNs[1] - fSignalNs[0]) / (2 * (fSidebandNs[1] - fSidebandNs[0]));
+    double sig = 0, side = 0;
+    for (std::size_t s = 0; s < fSignalPerSecond.size(); ++s) {
+      sig += static_cast<double>(fSignalPerSecond[s]);
+      side += static_cast<double>(fSidebandPerSecond[s]);
+      const double excess = static_cast<double>(fSignalPerSecond[s]) - scale * static_cast<double>(fSidebandPerSecond[s]);
+      const double error = std::sqrt(sig + scale * scale * side);
+      const int bin = fExcessVsTime->FindBin(static_cast<double>(s) + 0.5);
+      fExcessVsTime->SetBinContent(bin, excess);
+      fSignificanceVsTime->SetBinContent(bin, error > 0 ? (sig - scale * side) / error : 0);
+    }
+    fExcessSummary->SetBinContent(1, static_cast<double>(fSignalPairs));
+    fExcessSummary->SetBinContent(2, scale * static_cast<double>(fSidebandPairs));
+    fExcessSummary->SetBinContent(3, static_cast<double>(fSignalPairs) - scale * static_cast<double>(fSidebandPairs));
   }
 
   fDead.clear();

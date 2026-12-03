@@ -313,7 +313,7 @@ long Settings::Integer(const std::string& key, std::size_t index, long fallback)
 bool Settings::KnownKey(const std::string& key) {
   static const std::set<std::string> kKeys = {"tdc_lsb_ns",  "b2tt_data_type", "sc_pair_window", "mrpc_pair_window",
                                               "t1_search",   "t1_window",      "b2tt_search",    "e88sw_mrpc",
-                                              "e88sw_dead"};
+                                              "e88sw_dead",     "analysis_signal", "analysis_sideband"};
   if (kKeys.count(key)) return true;
   return key.size() > 7 && key.rfind("window.", 0) == 0;
 }

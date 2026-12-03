@@ -385,6 +385,48 @@ void TestScMrpc() {
   engine.EndRun();
 }
 
+void TestNoise() {
+  e88::ParamOptions options;
+  options.detectorDef = gDir + "/det.txt";
+  options.channelMap = gDir + "/map.txt";
+  options.settings = gDir + "/settings.txt";
+  e88::E88Config config;
+  e88::LoadReport report;
+  std::string error;
+  CHECK(e88::LoadConfig(options, 1, config, report, error));
+  monitor::HistRegistry registry;
+  monitor::Engine engine(registry, monitor::Engine::Options{1, {0x2b}});
+  auto mod = std::make_unique<e88::E88Module>(std::move(config));
+  auto* e = mod.get();
+  engine.Add(std::move(mod));
+  engine.Book();
+  engine.BeginRun(monitor::RunInfo{1});
+  const std::uint32_t f0 = 0x700000;
+  auto frame = [&](std::uint32_t id, std::vector<std::uint64_t> hits) {
+    return ndatest::BuildTimeFrame(id, {Frame(kFem, ::SubTimeFrame::TDC64H, id, hits)});
+  };
+  // SC pair mean 1005. MRPC pair mean 1030 (+25: sideband, inside +-50), mean 1305 (+300: outside every window), SC pair only,
+  // MRPC pair only, and MRPC pair mean 1008 (+3: signal window, inside every window) with a T1.
+  auto tf0 = frame(f0, {Hit(0, 1000), Hit(1, 1010), Hit(4, 1020), Hit(5, 1040)});
+  auto tf1 = frame(f0 + 1, {Hit(0, 1000), Hit(1, 1010), Hit(4, 1300), Hit(5, 1310)});
+  auto tf2 = frame(f0 + 2, {Hit(0, 1000), Hit(1, 1010)});
+  auto tf3 = frame(f0 + 3, {Hit(4, 1020), Hit(5, 1040)});
+  auto tf4 = frame(f0 + 4, {Hit(0, 1000), Hit(1, 1010), Hit(4, 1003), Hit(5, 1013), Hit(6, 1100)});
+  for (const auto* tf : {&tf0, &tf1, &tf2, &tf3, &tf4}) {
+    CHECK(engine.Process(reinterpret_cast<const std::uint8_t*>(tf->data()), ndatest::Bytes(*tf)));
+  }
+  engine.Update();
+  const TH1D* w = e->PassVsWindow();
+  const double expected[6] = {0.2, 0.2, 0.2, 0.4, 0.4, 0.4};  // windows 5, 10, 20, 50, 100, 200 ns; 5 time frames
+  for (int i = 0; i < 6; ++i) CHECK_EQ(w->GetBinContent(i + 1), expected[i]);
+  const TH1D* s = e->ExcessSummary();
+  CHECK_EQ(s->GetBinContent(1), 1.0);                       // signal window -10..+6: the +3 ns pair
+  CHECK_EQ(s->GetBinContent(2), 1.0 * 16.0 / 80.0);         // one pair in the sidebands (+25), scaled by 16 / 80
+  CHECK_EQ(e->ScPairsPerTf()->GetEntries(), 5.0);
+  CHECK(std::string(w->GetName()) == "pass_fraction_vs_window");
+  engine.EndRun();
+}
+
 }  // namespace
 
 int main() {
@@ -397,6 +439,7 @@ int main() {
   TestRecordDecoding();
   TestModule();
   TestScMrpc();
+  TestNoise();
   std::system(("rm -rf " + gDir).c_str());
   if (gFailures) {
     std::cerr << gFailures << " check(s) failed\n";

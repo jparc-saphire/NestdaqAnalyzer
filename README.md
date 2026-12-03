@@ -18,6 +18,7 @@ in a browser (THttpServer / JSROOT), together with warnings:
 | Channels/&lt;module&gt; | hit pattern, rate, ToT and time within the heartbeat frame for every channel; hot channels and channels that went silent. For the HR-TDC firmware without ToT (leading words with a ToT field of 0, separate trailing words) the ToT is the time from a leading word to the next trailing word of the channel, when the two are within 500 ns (also across the end of a heartbeat frame or of a time frame, if the frame numbers are consecutive); `pair_dt` shows the signed trailing - leading difference (a trailing word before its leading word gives a negative value) and `edge_kinds` counts the pairs and the words without a partner |
 | E88/&lt;detector&gt; | (E88 only) one folder per plane, named as in the detector definition: SC1, SC2, MRPC, AC/SUM, AC/SUM_QTC, AC/AC1_CH, AC/AC2_CH, REFC/layer0, REFC/layer1, TRIG. Hit pattern (segment x side, down in the lower row), and for each side (`_up` and `_down` for two-ended planes, side 0 = up and 1 = down in the channel map) the hits before any coincidence, the ToT and the time relative to the nearest SC mean time, binned by segment and labelled with the channel names of the channel map; two-ended coincidences and t(up) - t(down) |
 | E88/Trigger | (E88 only) T1 and B2TT record counts and rates, T1 - SC mean time, B2TT record time - T1, event id steps |
+| DAQ/analysis | (E88 only) whether the noise lets the selections work: SC and MRPC pairs per time frame, the fraction of time frames that an SC and MRPC coincidence keeps (by window and over time), the rates of SC-OR, MRPC-OR and T1, the fraction of time frames with a T1, and the excess of the MRPC - SC pair time difference in a signal window over its sidebands (per second and as a running significance) |
 | E88/SC_MRPC | (E88 only) the mean time of an MRPC up/down pair minus that of an SC up/down pair (`mrpc_minus_sc_pair`, range `window.SC_MRPC`, default -200 to 200 ns), and the time frames with an SC pair and an MRPC pair and with a coincidence inside `e88sw_mrpc` (the selection of the SC and MRPC coincidence filter) |
 | E88/SC pair TF | (E88 only) time frames with an SC up/down pair (the selection of the SC coincidence filter) and their fraction per second |
 | DAQ/B2TT | (E88 only) records of the B2TT receiver: record types, trigger type, event kind, flags, local sequence steps (lost records), spill id and resynchronisation count over time, trigger records per spill, interval between trigger records, frame of the record relative to the time frame, error records per second |
@@ -192,7 +193,10 @@ Settings used by the monitor: `tdc_lsb_ns`, `b2tt_data_type`, `sc_pair_window`, 
 `t1_search`, `b2tt_search` and `window.<detector>` (range of the time relative to the SC mean time). A plane can have a range
 of its own: `window.<folder>` with the folder below `E88/` written with `_` for `/` (for example `window.AC_SUM_QTC` for
 `AC/SUM_QTC`) is used instead of `window.<detector>`. A hit outside the range is counted only in the overflow bins.
-`t1_window`, `e88sw_mrpc` and `e88sw_dead` are known keys that the monitor does not use.
+`analysis_signal` (default `-10 6`) and `analysis_sideband` (default `20 60`, used on both sides) are the windows [ns] of the MRPC - SC pair
+time difference for `DAQ/analysis`; the sidebands are scaled to the width of the signal window. `e88sw_mrpc` (default +-100 ns when absent) is the window of the
+coincidence in `DAQ/analysis/pass_fraction_vs_time`. The OR rates need channels named `SC-OR` and `MRPC-OR` in the channel map (T1 needs `T1`).
+`t1_window` and `e88sw_dead` are known keys that the monitor does not use.
 The channel named `T1` is the E88 trigger. Times are formed within one time frame, so coincidences that
 straddle two time frames are lost (T1 and B2TT records are matched across time frames).
 

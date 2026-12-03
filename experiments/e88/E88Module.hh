@@ -78,6 +78,10 @@ class E88Module : public monitor::Module {
   const TH1D* SideHits(int plane, int side) const { return fPlanes[plane].sideHits[side]; }
   const TH1D* MrpcMinusSc() const { return fMrpcMinusSc; }
   const TH1D* ScMrpcTf() const { return fScMrpcTf; }
+  // DAQ/analysis (valid after Update()).
+  const TH1D* PassVsWindow() const { return fPassVsWindow; }
+  const TH1D* ExcessSummary() const { return fExcessSummary; }
+  const TH1D* ScPairsPerTf() const { return fScPairsPerTf; }
   // Histogram folder of a plane below E88/ (for example SC1, AC/SUM_QTC); see DisplayFolder in E88Module.cc.
   static std::string DisplayFolder(const Plane& plane);
   // Range [ns] of the time relative to the nearest SC mean time that the plane's histograms show (dt_sc_meantime).
@@ -116,10 +120,12 @@ class E88Module : public monitor::Module {
   void AddT1(double t);
   void AddRecord(double t);
   void FinalizePending(double before);
+  void AnalyseNoise(std::size_t second);
 
   E88Config fConfig;
   std::vector<PlaneState> fPlanes;
   int fT1 = -1;  // index of the channel named "T1" in the channel map
+  int fScOr = -1, fMrpcOr = -1;  // channels named "SC-OR" and "MRPC-OR" (HUL-Trigger OR signals), -1 when not mapped
   std::vector<std::uint64_t> fChannelHits;  // per mapped channel
   std::unordered_map<std::uint32_t, std::uint64_t> fFemFrames;
   std::map<std::uint64_t, std::uint64_t> fUnmapped;  // address -> hits
@@ -158,6 +164,27 @@ class E88Module : public monitor::Module {
   TH1D* fScPairTf = nullptr;              // bins: time frames, with an SC pair
   TH1D* fScPairTfFraction = nullptr;      // fraction per second of run time
   std::vector<std::uint64_t> fTfPerSecond, fScPairTfPerSecond;
+
+  // How much the noise lets the selections work (DAQ/analysis): pairs per time frame, the fraction of time frames that an SC and MRPC
+  // coincidence would keep, the rates of the trigger signals and the excess of the time difference (signal window against the sidebands).
+  static constexpr int kNumPassWindows = 6;
+  static constexpr double kPassWindowsNs[kNumPassWindows] = {5, 10, 20, 50, 100, 200};
+  TH1D* fScPairsPerTf = nullptr;
+  TH1D* fMrpcPairsPerTf = nullptr;
+  TH1D* fPassVsWindow = nullptr;      // fraction of time frames with an SC pair and an MRPC pair within +-window
+  TH1D* fPassVsTime = nullptr;        // fraction per second of run time (window e88sw_mrpc, else +-100 ns)
+  TH1D* fScOrVsTime = nullptr;
+  TH1D* fMrpcOrVsTime = nullptr;
+  TH1D* fT1TfFraction = nullptr;      // fraction of time frames with a T1 per second
+  TH1D* fExcessVsTime = nullptr;      // signal window minus scaled sidebands per second
+  TH1D* fSignificanceVsTime = nullptr;  // significance of the cumulative excess
+  TH1D* fExcessSummary = nullptr;     // bins: signal window, scaled sidebands, excess
+  double fSignalNs[2] = {-10, 6};
+  double fSidebandNs[2] = {20, 60};
+  std::uint64_t fPassWindow[kNumPassWindows] = {};
+  std::uint64_t fSignalPairs = 0, fSidebandPairs = 0;
+  std::vector<std::uint64_t> fScOrPerSecond, fMrpcOrPerSecond;  // leading edges per second of run time
+  std::vector<std::uint64_t> fPassPerSecond, fT1TfPerSecond, fSignalPerSecond, fSidebandPerSecond;
 
   // B2TT receiver records (DAQ/B2TT).
   TH1D* fB2ttTypes = nullptr;
