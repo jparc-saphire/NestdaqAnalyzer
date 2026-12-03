@@ -1,5 +1,6 @@
 #include "e88/E88Module.hh"
 
+#include <TCanvas.h>
 #include <TH1D.h>
 #include <TH2D.h>
 
@@ -8,6 +9,7 @@
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 
 #include "e88/B2ttRecord.hh"
 #include "format/TdcWord.hh"
@@ -281,11 +283,38 @@ void E88Module::Book(monitor::HistRegistry& r) {
       const std::string reference = "SC" + std::to_string(sc + 1) + " pair mean time";
       const std::string quantity = "MRPC leading time - " + reference;
       const std::string path = "leading_minus_sc" + std::to_string(sc + 1) + "_pair";
-      state.time[sc] = r.Book1D(folder + "/" + path, name, channel.name + " " + quantity + ";" +
+      state.time[sc] = r.Book1D(folder + "/" + path, name, name + " " + channel.name + " " + quantity + ";" +
                                quantity + " [ns];combinations", bins, lo, hi);
+      state.time[sc]->SetStats(false);
       state.totVsTime[sc] = r.Book2D(folder + "/tot_vs_" + path, name, channel.name + " ToT vs " + quantity + ";" +
                                     quantity + " [ns];MRPC ToT [ns];combinations", bins, lo, hi, 250, 0, 500);
       state.totVsTime[sc]->SetOption("COLZ");
+    }
+  }
+
+  {
+    TVirtualPad::TContext context;
+    std::map<std::tuple<std::uint32_t, int, int, int>, std::array<TH1D*, 8>> groups;
+    for (const auto& state : fMrpcScChannels) {
+      const auto& channel = fConfig.channels.channels[state.mapIndex];
+      const auto& plane = fConfig.detectors.planes[channel.plane];
+      if (plane.module != 0 || plane.layer != 0 || channel.segment >= 24) continue;
+      const int plate = channel.segment / 8, strip = channel.segment % 8;
+      for (int sc = 0; sc < 2; ++sc)
+        groups[{channel.femId, sc, plate, channel.side}][strip] = state.time[sc];
+    }
+    for (const auto& [key, histograms] : groups) {
+      const auto [fem, sc, plate, side] = key;
+      const std::string name = "MRPC" + std::to_string(plate) + (side == 0 ? "_U" : "_D");
+      const std::string folder = "Channels/" + modules::FemLabel(fem) +
+                                 "/leading_minus_sc" + std::to_string(sc + 1) + "_pair";
+      auto* canvas = r.BookCanvas(folder, name, name + " relative to SC" + std::to_string(sc + 1));
+      canvas->Divide(4, 2);
+      for (int strip = 0; strip < 8; ++strip) {
+        if (!histograms[strip]) continue;
+        canvas->cd(strip + 1);
+        histograms[strip]->Draw("HIST");
+      }
     }
   }
 

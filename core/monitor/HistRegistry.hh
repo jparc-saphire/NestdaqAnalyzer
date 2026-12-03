@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+class TCanvas;
 class TDirectory;
 class TH1;
 class TH1D;
@@ -27,6 +28,8 @@ class HistRegistry {
                double xhi);
   TH2D* Book2D(const std::string& folder, const std::string& name, const std::string& title, int nx, double xlo,
                double xhi, int ny, double ylo, double yhi);
+  TCanvas* BookCanvas(const std::string& folder, const std::string& name, const std::string& title);
+  void UpdateCanvases() const;
   // Registers an object owned by the caller (for example a TNamed with the warnings) for display only.
   void Publish(const std::string& folder, TObject* object);
   void Unpublish(TObject* object);
@@ -44,10 +47,15 @@ class HistRegistry {
     std::string folder;
     std::unique_ptr<TH1> hist;
   };
+  struct CanvasEntry {
+    std::string folder;
+    std::unique_ptr<TCanvas> canvas;
+  };
   void Register(const std::string& folder, TH1* hist);
 
   THttpServer* fServer = nullptr;
   std::vector<Entry> fEntries;
+  std::vector<CanvasEntry> fCanvases;
 };
 
 }  // namespace nda::monitor

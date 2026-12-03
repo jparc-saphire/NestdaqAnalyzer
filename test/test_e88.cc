@@ -1,4 +1,5 @@
 // Unit tests of the E88 parameters, the B2TT record decoding and the E88 monitor module.
+#include <TCanvas.h>
 #include <TROOT.h>
 #include <TMemFile.h>
 
@@ -691,6 +692,73 @@ void TestMrpcScLeadingFrames() {
   CHECK_EQ(tot->GetEntries(), 0.0);
 }
 
+void TestMrpcScCanvases() {
+  auto config = LeadingConfig();
+  config.t1Leading = {-100, 100, -100, 100, 2};
+  config.detectors.planes[1].nSegments = 24;
+  config.channels.channels.erase(config.channels.channels.begin() + 4, config.channels.channels.begin() + 6);
+  const std::uint32_t boards[] = {0xc0000220, 0xc0000221};
+  const int up[] = {5, 7, 13, 15, 21, 23, 29, 31};
+  std::vector<std::uint64_t> hits[2];
+  for (int plate = 2; plate >= 0; --plate) {
+    const int board = plate == 2 ? 1 : 0;
+    for (int strip = 7; strip >= 0; --strip) for (int side = 1; side >= 0; --side) {
+      const int ch = up[strip] + (plate == 1 ? 32 : 0) - side * 4;
+      config.channels.channels.push_back(e88::MappedChannel{boards[board], ch, 1, plate * 8 + strip, side,
+                                           "RPC" + std::to_string(plate) + (side == 0 ? "-U" : "-D") + std::to_string(strip)});
+      hits[board].push_back(Hit(ch, 1050 + plate * 10 + strip));
+    }
+  }
+  config.channels.byAddress.clear();
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup s(config);
+  auto feed = [&](unsigned frame) {
+    s.Feed(frame, {Frame(kFem, ::SubTimeFrame::TDC64H, frame, {Hit(0, 990), Hit(1, 1010)}),
+                   Frame(boards[0], ::SubTimeFrame::TDC64H, frame, hits[0]),
+                   Frame(boards[1], ::SubTimeFrame::TDC64H, frame, hits[1])});
+    s.engine.Update();
+  };
+  auto check = [&](int entries) {
+    TMemFile file("canvases.root", "RECREATE");
+    s.registry.Write(&file);
+    int count = 0;
+    for (int sc = 0; sc < 2; ++sc) for (int plate = 0; plate < 3; ++plate) for (int side = 0; side < 2; ++side) {
+      const std::string folder = std::string("Channels/") + (plate == 2 ? "192.0.2.33" : "192.0.2.32") +
+                                 "/leading_minus_sc" + std::to_string(sc + 1) + "_pair/";
+      const std::string name = "MRPC" + std::to_string(plate) + (side == 0 ? "_U" : "_D");
+      auto* canvas = file.Get<TCanvas>((folder + name).c_str());
+      CHECK(canvas != nullptr);
+      if (!canvas) continue;
+      ++count;
+      CHECK(canvas->GetPad(9) == nullptr);
+      for (int strip = 0; strip < 8; ++strip) {
+        auto* pad = canvas->GetPad(strip + 1);
+        CHECK(pad != nullptr);
+        if (!pad) continue;
+        const int ch = up[strip] + (plate == 1 ? 32 : 0) - side * 4;
+        const std::string histName = "ch" + std::string(ch < 10 ? "0" : "") + std::to_string(ch);
+        auto* hist = dynamic_cast<TH1D*>(pad->GetPrimitive(histName.c_str()));
+        CHECK(hist != nullptr);
+        if (hist) {
+          CHECK_EQ(hist->GetEntries(), sc == 0 ? double(entries) : 0.0);
+          CHECK_EQ(At(hist, 50 + plate * 10 + strip), sc == 0 ? double(entries) : 0.0);
+        }
+        CHECK(file.Get<TH1D>((folder + histName).c_str()) != nullptr);
+      }
+    }
+    CHECK_EQ(count, 12);
+  };
+  feed(30);
+  check(1);
+  feed(31);
+  check(2);
+  s.engine.Reset();
+  check(0);
+}
+
 void TestT1LeadingOptions() {
   e88::ParamOptions options;
   e88::T1LeadingOptions parsed;
@@ -741,6 +809,7 @@ int main() {
   TestT1LeadingOptions();
   TestMrpcScLeading();
   TestMrpcScLeadingFrames();
+  TestMrpcScCanvases();
   std::system(("rm -rf " + gDir).c_str());
   if (gFailures) {
     std::cerr << gFailures << " check(s) failed\n";

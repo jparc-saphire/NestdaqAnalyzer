@@ -157,6 +157,15 @@ For each mapped MRPC channel, the E88 module books four distributions below `Cha
 | `tot_vs_leading_minus_sc1_pair/chNN` | MRPC ToT versus the SC1 time difference |
 | `tot_vs_leading_minus_sc2_pair/chNN` | MRPC ToT versus the SC2 time difference |
 
+The `leading_minus_sc1_pair` and `leading_minus_sc2_pair` folders also contain overview canvases named
+`MRPC0_U`, `MRPC0_D`, `MRPC1_U`, `MRPC1_D`, `MRPC2_U` and `MRPC2_D`, for the groups mapped to that IP.
+Each canvas has four columns and two rows, with strip 0 through 7 from left to right across the top row,
+then the bottom row. The E88 MRPC plane is module 0, layer 0: segments 0 through 7 belong to MRPC0,
+8 through 15 to MRPC1 and 16 through 23 to MRPC2; side 0 is U and side 1 is D. An unmapped strip at that
+IP leaves an empty pad. With the current mapping, MRPC0 and MRPC1 are below 192.168.10.30 and MRPC2 is
+below 192.168.10.31. The canvases reference the individual histograms, update with the monitor, support
+both global and browser local resets, and are saved alongside the histograms in the ROOT file.
+
 SC1 is detector SC, module 0, layer 0; SC2 is detector SC, module 1, layer 0. The existing SC pairing
 algorithm matches up and down hits within each segment using `sc_pair_window` and averages their times.
 Every resulting pair from every segment of the selected SC is a separate reference. Every MRPC leading hit
