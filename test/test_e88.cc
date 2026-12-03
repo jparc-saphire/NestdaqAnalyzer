@@ -511,13 +511,13 @@ void TestT1LeadingCombinations() {
   CHECK_EQ(s.module->TotVsT1Leading(kFem, 4)->GetEntries(), 0.0);
   CHECK_EQ(s.module->TotVsT1Leading(kFem, 5)->GetEntries(), 1.0);
   CHECK(s.module->TotVsT1Leading(kFem, 6) == nullptr);
-  CHECK(s.module->TotVsT1Leading(kFem, 8) == nullptr);
+  CHECK_EQ(s.module->TotVsT1Leading(kFem, 8)->GetEntries(), 1.0);
   CHECK_EQ(s.module->T1Leading(kFem, 1)->GetEntries(), 0.0);
   CHECK_EQ(s.module->T1Leading(kFem, 4)->GetEntries(), 1.0);
   CHECK_EQ(At(s.module->T1Leading(kFem, 4), -100), 1.0);
   CHECK_EQ(s.module->T1Leading(kFem, 5)->GetEntries(), 1.0);
   CHECK(s.module->T1Leading(kFem, 6) == nullptr);
-  CHECK(s.module->T1Leading(kFem, 8) == nullptr);
+  CHECK_EQ(s.module->T1Leading(kFem, 8)->GetEntries(), 1.0);
   CHECK_EQ(s.module->Pairs(0), std::uint64_t{0});
   CHECK_EQ(s.module->Pairs(1), std::uint64_t{0});
   s.engine.Reset();
@@ -949,6 +949,83 @@ void TestRefcChannelPlots() {
   check(true);
 }
 
+void TestAcChannelPlots() {
+  auto config = LeadingConfig();
+  config.t1Leading = {-400, 400, -400, 400, 4};
+  config.settings.Set("window.AC", {"-100", "100"});
+  config.settings.Set("window.AC_SUM_QTC", {"-100", "300"});
+  config.detectors.planes[2].nSegments = 16;
+  config.channels.channels.erase(config.channels.channels.begin() + 7);
+  config.detectors.planes.push_back(e88::Plane{"AC", 0, 1, 16, 1, "LT"});
+  config.detectors.planes.push_back(e88::Plane{"AC", 1, 0, 8, 1, "LT"});
+  config.detectors.planes.push_back(e88::Plane{"AC", 2, 0, 8, 1, "LT"});
+  config.detectors.planes.push_back(e88::Plane{"SC", 1, 0, 1, 2, "LT"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 0, 7, 0, 0, "SC2-U"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 1, 7, 0, 1, "SC2-D"});
+  const std::uint32_t fem = 0xc0a80a22;
+  auto channel = [](int group, int seg) {
+    if (group < 2) return (group == 0 ? 32 : 16) + (seg + 1) % 16;
+    return group == 2 ? 49 + seg : seg == 7 ? 48 : 57 + seg;
+  };
+  std::vector<std::uint64_t> hits;
+  for (int group = 0; group < 4; ++group) for (int seg = 0; seg < (group < 2 ? 16 : 8); ++seg) {
+    const int ch = channel(group, seg);
+    config.channels.channels.push_back(e88::MappedChannel{fem, ch, group == 0 ? 2 : group + 3, seg, 0,
+                                                        "AC-" + std::to_string(ch)});
+    hits.push_back(Hit(ch, group == 1 ? 1250 : 1050, 10));
+  }
+  hits.push_back(Hit(17, 1300, 0));
+  hits.push_back((std::uint64_t{format::kThrottlingT1Start} << 58) | (std::uint64_t{33} << 51));
+  config.channels.byAddress.clear();
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup s(config);
+  s.Feed(1, {Frame(kFem, ::SubTimeFrame::TDC64H, 1,
+                   {Hit(0, 990), Hit(1, 1010), Hit(0, 1090), Hit(1, 1110), Hit(6, 1300)}),
+             Frame(kReceiver, ::SubTimeFrame::TDC64H, 1, {Hit(0, 1020), Hit(1, 1040)}),
+             Frame(fem, ::SubTimeFrame::TDC64H, 1, hits)});
+  CHECK_EQ(s.module->LeadingMinusScPair(fem, 33, 0)->GetEntries(), 2.0);
+  CHECK_EQ(s.module->TotVsLeadingMinusScPair(fem, 33, 0)->GetEntries(), 0.0);
+  CHECK_EQ(s.module->TotVsT1Leading(fem, 33)->GetEntries(), 0.0);
+  CHECK_EQ(s.module->T1Leading(fem, 33)->GetEntries(), 1.0);
+  CHECK_EQ(s.module->LeadingMinusScPair(fem, 17, 0)->GetEntries(), 3.0);
+  CHECK_EQ(At(s.module->LeadingMinusScPair(fem, 17, 0), 250), 1.0);
+  CHECK_EQ(s.module->LeadingMinusScPair(fem, 17, 0)->GetXaxis()->GetXmax(), 300.0);
+  CHECK_EQ(s.module->LeadingMinusScPair(fem, 34, 0)->GetXaxis()->GetXmax(), 100.0);
+  CHECK_EQ(At(s.module->TotVsLeadingMinusScPair(fem, 17, 1), 220, 10), 1.0);
+  CHECK_EQ(s.module->TotVsLeadingMinusScPair(fem, 17, 0)->GetEntries(), 2.0);
+  CHECK_EQ(s.module->MrpcMinusSc()->GetEntries(), 0.0);
+  TMemFile file("ac_canvases.root", "RECREATE");
+  s.registry.Write(&file);
+  const std::string groups[] = {"AC_SUM", "AC_SUM_QTC", "AC_AC1_CH", "AC_AC2_CH"};
+  for (const auto& leaf : {"t1_minus_leading", "leading_minus_sc1_pair", "leading_minus_sc2_pair",
+                          "tot_vs_leading_minus_sc1_pair", "tot_vs_leading_minus_sc2_pair", "tot_channels"}) {
+    const std::string prefix = "Channels/192.168.10.34/" + std::string(leaf) + "/";
+    for (int group = 0; group < 4; ++group) for (int block = 0; block < (group < 2 ? 2 : 1); ++block) {
+      const std::string name = groups[group] + (group >= 2 ? "" : block == 0 ? "_seg00_07" : "_seg08_15");
+      auto* canvas = file.Get<TCanvas>((prefix + name).c_str());
+      CHECK(canvas != nullptr);
+      if (!canvas) continue;
+      for (int slot = 0; slot < 8; ++slot) {
+        const int ch = channel(group, block * 8 + slot);
+        const std::string histName = "ch" + std::to_string(ch);
+        auto* hist = dynamic_cast<TH1*>(canvas->GetPad(slot + 1)->GetPrimitive(histName.c_str()));
+        CHECK(hist != nullptr);
+        if (hist) CHECK(hist->GetEntries() > 0 || ch == 33);
+        CHECK(file.Get<TH1>((prefix + histName).c_str()) != nullptr);
+      }
+    }
+  }
+  auto* tot = file.Get<TH1D>("Channels/192.168.10.34/tot_channels/ch17");
+  CHECK(tot != nullptr);
+  if (tot) CHECK_EQ(tot->GetEntries(), 1.0);
+  s.engine.Reset();
+  CHECK_EQ(s.module->LeadingMinusScPair(fem, 17, 0)->GetEntries(), 0.0);
+  CHECK_EQ(s.module->TotVsLeadingMinusScPair(fem, 17, 0)->GetEntries(), 0.0);
+}
+
 void TestT1LeadingOptions() {
   e88::ParamOptions options;
   e88::T1LeadingOptions parsed;
@@ -999,6 +1076,7 @@ int main() {
   TestT1LeadingAgainstAllPairs();
   TestT1LeadingOptions();
   TestRefcChannelPlots();
+  TestAcChannelPlots();
   TestMrpcScLeading();
   TestMrpcScLeadingFrames();
   TestMrpcScCanvases();

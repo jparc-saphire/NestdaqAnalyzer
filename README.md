@@ -192,6 +192,18 @@ REFC T1 ranges share `--t1-mrpc-range` and `--t1-bin-ns`; SC-reference ranges sh
 All in-window REFC hit and SC-pair combinations are counted without a REFC opposite-side
 coincidence requirement. ToT correlations require a positive reconstructed width.
 
+AC SUM, SUM QTC, AC1 and AC2 channels use the same per-channel timing and correlation
+folders. The current map puts all 48 AC channels on 192.168.10.34. Summary groups are
+`AC_SUM_seg00_07`, `AC_SUM_seg08_15`, `AC_SUM_QTC_seg00_07`, `AC_SUM_QTC_seg08_15`,
+`AC_AC1_CH` and `AC_AC2_CH`. Pads follow segment order, including channels whose
+hardware numbers wrap at the end of a group. AC T1 ranges share `--t1-mrpc-range`
+and `--t1-bin-ns`. AC SC-reference ranges use the existing detector time-window
+settings: `window.AC` with per-plane overrides such as `window.AC_SUM_QTC`.
+The current parameters specify -100 to 100 ns for AC and -100 to 300 ns for SUM QTC.
+Every in-window AC hit and SC-pair combination is filled. Throttling vetoes suppress
+ToT and ToT correlations while keeping leading-time entries. AC hits do not count
+as MRPC coincidences. Existing channel ToT spectra remain -10 to 50 ns in 0.25 ns bins.
+
 SC1 is detector SC, module 0, layer 0; SC2 is detector SC, module 1, layer 0. The existing SC pairing
 algorithm matches up and down hits within each segment using `sc_pair_window` and averages their times.
 Every resulting pair from every segment of the selected SC is a separate reference. Every MRPC leading hit
@@ -230,7 +242,7 @@ ToT field for diagnostics. Generic `hit_pattern`, `rate`, `time_in_frame`, and
 `edge_kinds` retain their original raw edge definitions. The input file and raw decoder
 are unchanged. See [the edge storage note](docs/tdc-edge-storage.md).
 
-The E88 module also books `Channels/<IP>/t1_minus_leading/chNN` for every mapped SC, MRPC and REFC channel.
+The E88 module also books `Channels/<IP>/t1_minus_leading/chNN` for every mapped SC, MRPC, REFC and AC channel.
 These are one dimensional distributions of T1 leading time minus the individual channel leading time in ns.
 Every combination in the configured range is counted once, including hits without ToT and hits without an
 opposite side coincidence. Positive values mean the detector hit arrived before T1. Counts are combinations,
@@ -243,7 +255,7 @@ T1 and hit combinations but requires a positive ToT reconstructed from the edge 
 in the one dimensional distribution only. ToT values at or above 500 ns go into overflow. There is no additional
 ToT window or opposite side coincidence cut. Both folders list channels in ascending channel number order.
 The time axes share the options below. At the defaults each two dimensional histogram uses about 4 MB for bin
-contents, scaling with the number of mapped SC, MRPC and REFC channels and the number of time bins.
+contents, scaling with the number of mapped SC, MRPC, REFC and AC channels and the number of time bins.
 
 Both `nda-replay` and `nda-online-monitor` accept:
 

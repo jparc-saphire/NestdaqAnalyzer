@@ -130,6 +130,7 @@ std::string T1LeadingOptions::Text() const {
      << "tot_axis_ns -10 500 250\n"
      << "sc_range_ns " << scMinNs << " " << scMaxNs << "\n"
      << "refc_range_uses mrpc_range_ns\n"
+     << "ac_range_uses mrpc_range_ns\n"
      << "mrpc_range_ns " << mrpcMinNs << " " << mrpcMaxNs << "\n"
      << "bin_ns " << binNs << "\n"
      << "cross_tf contiguous aligned heartbeat coverage only\n";
@@ -182,7 +183,7 @@ E88Module::E88Module(E88Config config) : fConfig(std::move(config)) {
     const auto& channel = fConfig.channels.channels[i];
     if (channel.name == "T1") fT1 = static_cast<int>(i);
     const auto& detector = planes[channel.plane].detector;
-    if (detector == "SC" || detector == "MRPC" || detector == "REFC") {
+    if (detector == "SC" || detector == "MRPC" || detector == "REFC" || detector == "AC") {
       LeadingChannel state;
       state.mapIndex = i;
       fLeadingChannels.push_back(std::move(state));
@@ -197,7 +198,8 @@ E88Module::E88Module(E88Config config) : fConfig(std::move(config)) {
   });
   for (const auto& state : fLeadingChannels) {
     const auto& channel = fConfig.channels.channels[state.mapIndex];
-    if (planes[channel.plane].detector == "MRPC" || planes[channel.plane].detector == "REFC") {
+    if (planes[channel.plane].detector == "MRPC" || planes[channel.plane].detector == "REFC" ||
+        planes[channel.plane].detector == "AC") {
       DetectorScChannel detector;
       detector.mapIndex = state.mapIndex;
       fDetectorScChannels.push_back(detector);
@@ -349,8 +351,12 @@ void E88Module::Book(monitor::HistRegistry& r) {
     const auto& channel = fConfig.channels.channels[state.mapIndex];
     const std::string folder = "Channels/" + modules::FemLabel(channel.femId);
     const std::string name = ChannelName(channel.channel);
-    const double lo = fMrpcMinusSc->GetXaxis()->GetXmin(), hi = fMrpcMinusSc->GetXaxis()->GetXmax();
-    const int bins = fMrpcMinusSc->GetNbinsX();
+    const auto& plane = fConfig.detectors.planes[channel.plane];
+    const auto range = plane.detector == "AC" ? TimeWindow(fConfig.settings, plane) :
+        std::make_pair(fMrpcMinusSc->GetXaxis()->GetXmin(), fMrpcMinusSc->GetXaxis()->GetXmax());
+    const double lo = range.first, hi = range.second;
+    const int bins = plane.detector == "AC" ?
+        std::max(50, std::min(2000, static_cast<int>(std::lround(hi - lo)))) : fMrpcMinusSc->GetNbinsX();
     for (int sc = 0; sc < 2; ++sc) {
       const std::string reference = "SC" + std::to_string(sc + 1) + " pair mean time";
       const std::string quantity = fConfig.detectors.planes[channel.plane].detector + " leading time - " + reference;
