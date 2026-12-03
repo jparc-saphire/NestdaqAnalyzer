@@ -880,6 +880,75 @@ void TestChannelSummarySegments() {
   }
 }
 
+void TestRefcChannelPlots() {
+  auto config = LeadingConfig();
+  config.t1Leading = {-100, 100, -100, 100, 1};
+  config.detectors.planes.push_back(e88::Plane{"SC", 1, 0, 1, 2, "LT"});
+  config.detectors.planes.push_back(e88::Plane{"REFC", 0, 0, 3, 2, "LT"});
+  config.detectors.planes.push_back(e88::Plane{"REFC", 0, 1, 3, 2, "LT"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 0, 4, 0, 0, "SC2-U"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 1, 4, 0, 1, "SC2-D"});
+  const std::uint32_t fem = 0xc0a80a23;
+  const int channels[2][2][3] = {{{1,3,10},{6,8,13}},{{2,4,11},{5,9,12}}};
+  std::vector<std::uint64_t> hits;
+  for (int layer = 0; layer < 2; ++layer) for (int side = 0; side < 2; ++side) for (int seg = 0; seg < 3; ++seg) {
+    const int ch = channels[layer][side][seg];
+    config.channels.channels.push_back(e88::MappedChannel{fem, ch, 5 + layer, seg, side, "REFC-" + std::to_string(ch)});
+    hits.push_back(Hit(ch, 1050, 10));
+  }
+  hits.push_back(Hit(1, 1060, 0));
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup s(config);
+  s.Feed(1, {Frame(kFem, ::SubTimeFrame::TDC64H, 1,
+                   {Hit(0, 990), Hit(1, 1010), Hit(0, 1090), Hit(1, 1110), Hit(6, 1120)}),
+             Frame(kReceiver, ::SubTimeFrame::TDC64H, 1, {Hit(0, 1020), Hit(1, 1040)}),
+             Frame(fem, ::SubTimeFrame::TDC64H, 1, hits)});
+  CHECK_EQ(s.module->LeadingMinusScPair(fem, 1, 0)->GetEntries(), 4.0);
+  CHECK_EQ(s.module->LeadingMinusScPair(fem, 1, 1)->GetEntries(), 2.0);
+  CHECK_EQ(At(s.module->LeadingMinusScPair(fem, 1, 0), 50), 1.0);
+  CHECK_EQ(At(s.module->LeadingMinusScPair(fem, 1, 0), -50), 1.0);
+  CHECK_EQ(At(s.module->TotVsLeadingMinusScPair(fem, 1, 1), 20, 10), 1.0);
+  CHECK_EQ(s.module->TotVsLeadingMinusScPair(fem, 1, 0)->GetEntries(), 2.0);
+  CHECK_EQ(s.module->T1Leading(fem, 1)->GetEntries(), 2.0);
+  CHECK_EQ(At(s.module->TotVsT1Leading(fem, 1), 70, 10), 1.0);
+  CHECK_EQ(s.module->MrpcMinusSc()->GetEntries(), 0.0);
+  CHECK_EQ(s.module->Pairs(5), std::uint64_t{0});
+  CHECK_EQ(std::string(s.module->LeadingMinusScPair(fem, 1, 0)->GetXaxis()->GetTitle()),
+           std::string("REFC leading time - SC1 pair mean time [ns]"));
+  auto check = [&](bool reset) {
+    TMemFile file("refc_canvases.root", "RECREATE");
+    s.registry.Write(&file);
+    for (const auto& leaf : {"t1_minus_leading", "leading_minus_sc1_pair", "leading_minus_sc2_pair",
+                            "tot_vs_leading_minus_sc1_pair", "tot_vs_leading_minus_sc2_pair", "tot_channels"}) {
+      const std::string prefix = "Channels/192.168.10.35/" + std::string(leaf) + "/";
+      for (int layer = 0; layer < 2; ++layer) for (int side = 0; side < 2; ++side) {
+        const std::string name = "REFC_layer" + std::to_string(layer) + (side ? "_D" : "_U");
+        auto* canvas = file.Get<TCanvas>((prefix + name).c_str());
+        CHECK(canvas != nullptr);
+        if (!canvas) continue;
+        for (int seg = 0; seg < 3; ++seg) {
+          const int ch = channels[layer][side][seg];
+          const std::string histName = "ch" + std::string(ch < 10 ? "0" : "") + std::to_string(ch);
+          auto* hist = dynamic_cast<TH1*>(canvas->GetPad(seg + 1)->GetPrimitive(histName.c_str()));
+          CHECK(hist != nullptr);
+          if (hist) CHECK(reset ? hist->GetEntries() == 0 : hist->GetEntries() > 0);
+          CHECK(file.Get<TH1>((prefix + histName).c_str()) != nullptr);
+        }
+        CHECK(canvas->GetPad(4)->GetListOfPrimitives()->GetSize() == 0);
+      }
+    }
+    auto* tot = file.Get<TH1D>("Channels/192.168.10.35/tot_channels/ch01");
+    CHECK(tot != nullptr);
+    if (tot) CHECK_EQ(tot->GetEntries(), reset ? 0.0 : 1.0);
+  };
+  check(false);
+  s.engine.Reset();
+  check(true);
+}
+
 void TestT1LeadingOptions() {
   e88::ParamOptions options;
   e88::T1LeadingOptions parsed;
@@ -929,6 +998,7 @@ int main() {
   TestT1LeadingBoardsAndPlanes();
   TestT1LeadingAgainstAllPairs();
   TestT1LeadingOptions();
+  TestRefcChannelPlots();
   TestMrpcScLeading();
   TestMrpcScLeadingFrames();
   TestMrpcScCanvases();

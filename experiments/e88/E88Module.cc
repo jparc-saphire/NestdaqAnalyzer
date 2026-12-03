@@ -129,6 +129,7 @@ std::string T1LeadingOptions::Text() const {
      << "tot_pairing within one heartbeat frame with latest start retained\n"
      << "tot_axis_ns -10 500 250\n"
      << "sc_range_ns " << scMinNs << " " << scMaxNs << "\n"
+     << "refc_range_uses mrpc_range_ns\n"
      << "mrpc_range_ns " << mrpcMinNs << " " << mrpcMaxNs << "\n"
      << "bin_ns " << binNs << "\n"
      << "cross_tf contiguous aligned heartbeat coverage only\n";
@@ -181,7 +182,7 @@ E88Module::E88Module(E88Config config) : fConfig(std::move(config)) {
     const auto& channel = fConfig.channels.channels[i];
     if (channel.name == "T1") fT1 = static_cast<int>(i);
     const auto& detector = planes[channel.plane].detector;
-    if (detector == "SC" || detector == "MRPC") {
+    if (detector == "SC" || detector == "MRPC" || detector == "REFC") {
       LeadingChannel state;
       state.mapIndex = i;
       fLeadingChannels.push_back(std::move(state));
@@ -196,10 +197,10 @@ E88Module::E88Module(E88Config config) : fConfig(std::move(config)) {
   });
   for (const auto& state : fLeadingChannels) {
     const auto& channel = fConfig.channels.channels[state.mapIndex];
-    if (planes[channel.plane].detector == "MRPC") {
-      MrpcScChannel mrpc;
-      mrpc.mapIndex = state.mapIndex;
-      fMrpcScChannels.push_back(mrpc);
+    if (planes[channel.plane].detector == "MRPC" || planes[channel.plane].detector == "REFC") {
+      DetectorScChannel detector;
+      detector.mapIndex = state.mapIndex;
+      fDetectorScChannels.push_back(detector);
     }
   }
   if (fT1 >= 0) fLeadingFrames.emplace(fConfig.channels.channels[fT1].femId, LeadingFrames{});
@@ -344,7 +345,7 @@ void E88Module::Book(monitor::HistRegistry& r) {
     }
   }
 
-  for (auto& state : fMrpcScChannels) {
+  for (auto& state : fDetectorScChannels) {
     const auto& channel = fConfig.channels.channels[state.mapIndex];
     const std::string folder = "Channels/" + modules::FemLabel(channel.femId);
     const std::string name = ChannelName(channel.channel);
@@ -352,20 +353,20 @@ void E88Module::Book(monitor::HistRegistry& r) {
     const int bins = fMrpcMinusSc->GetNbinsX();
     for (int sc = 0; sc < 2; ++sc) {
       const std::string reference = "SC" + std::to_string(sc + 1) + " pair mean time";
-      const std::string quantity = "MRPC leading time - " + reference;
+      const std::string quantity = fConfig.detectors.planes[channel.plane].detector + " leading time - " + reference;
       const std::string path = "leading_minus_sc" + std::to_string(sc + 1) + "_pair";
       state.time[sc] = r.Book1D(folder + "/" + path, name, name + " " + channel.name + " " + quantity + ";" +
                                quantity + " [ns];combinations", bins, lo, hi);
       state.time[sc]->SetStats(false);
       state.totVsTime[sc] = r.Book2D(folder + "/tot_vs_" + path, name, name + " " + channel.name + ";" +
-                                    quantity + " [ns];MRPC ToT [ns];combinations", bins, lo, hi, 250, -10, 500);
+                                    quantity + " [ns];" + fConfig.detectors.planes[channel.plane].detector + " ToT [ns];combinations", bins, lo, hi, 250, -10, 500);
       state.totVsTime[sc]->SetOption("COLZ");
     }
   }
 
   for (int sc = 0; sc < 2; ++sc) {
     ChannelHistograms times, correlations;
-    for (const auto& state : fMrpcScChannels) {
+    for (const auto& state : fDetectorScChannels) {
       times.emplace_back(state.mapIndex, state.time[sc]);
       correlations.emplace_back(state.mapIndex, state.totVsTime[sc]);
     }
@@ -514,7 +515,7 @@ void E88Module::Process(const format::TimeFrameView& tf, const monitor::FrameCon
   std::sort(fOrigins.begin(), fOrigins.end());
   std::sort(fMrpcPairs.begin(), fMrpcPairs.end());
   for (auto& origins : scOrigins) std::sort(origins.begin(), origins.end());
-  FillMrpcScLeading(scOrigins);
+  FillDetectorScLeading(scOrigins);
 
   // MRPC pairs against SC pairs: the distribution of the mean-time difference and the coincidences of the filter.
   fScMrpcTf->Fill(1);
@@ -687,26 +688,26 @@ const TH2D* E88Module::TotVsT1Leading(std::uint32_t fem, int channel) const {
   return nullptr;
 }
 
-const TH1D* E88Module::MrpcLeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const {
+const TH1D* E88Module::LeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const {
   if (scModule < 0 || scModule >= 2) return nullptr;
-  for (const auto& state : fMrpcScChannels) {
+  for (const auto& state : fDetectorScChannels) {
     const auto& mapped = fConfig.channels.channels[state.mapIndex];
     if (mapped.femId == fem && mapped.channel == channel) return state.time[scModule];
   }
   return nullptr;
 }
 
-const TH2D* E88Module::TotVsMrpcLeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const {
+const TH2D* E88Module::TotVsLeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const {
   if (scModule < 0 || scModule >= 2) return nullptr;
-  for (const auto& state : fMrpcScChannels) {
+  for (const auto& state : fDetectorScChannels) {
     const auto& mapped = fConfig.channels.channels[state.mapIndex];
     if (mapped.femId == fem && mapped.channel == channel) return state.totVsTime[scModule];
   }
   return nullptr;
 }
 
-void E88Module::FillMrpcScLeading(const std::array<std::vector<double>, 2>& origins) {
-  for (auto& state : fMrpcScChannels) {
+void E88Module::FillDetectorScLeading(const std::array<std::vector<double>, 2>& origins) {
+  for (auto& state : fDetectorScChannels) {
     const auto& channel = fConfig.channels.channels[state.mapIndex];
     const auto& plane = fPlanes[channel.plane];
     const auto& hits = plane.hits[channel.segment * plane.sideCount + channel.side];
