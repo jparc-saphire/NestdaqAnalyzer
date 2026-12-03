@@ -1,5 +1,6 @@
 // Unit tests of the monitor engine and the generic modules.
 #include <TROOT.h>
+#include <TH2D.h>
 
 #include <memory>
 
@@ -104,6 +105,23 @@ void TestCountsAndContinuity() {
   CHECK_EQ(cb.leadingWithoutTot, std::uint64_t{3});
 }
 
+void TestReconstructedTot() {
+  Setup s;
+  s.Feed(ndatest::BuildTimeFrame(1, {
+      Frame(kFemA, 1, {ndatest::Leading(5, 7 * 1024, 100 * 1024), ndatest::Trailing(5, 112 * 1024)}),
+      Frame(kFemB, 1, {ndatest::Leading(5, 9 * 1024, 112 * 1024)})}));
+  const auto& a = s.channels->Fem(0);
+  const auto& b = s.channels->Fem(1);
+  CHECK_EQ(a.tot->GetEntries(), 1.0);
+  CHECK_EQ(a.tot->GetBinContent(a.tot->FindBin(5, 12)), 1.0);
+  CHECK_EQ(a.rawTot->GetBinContent(a.rawTot->FindBin(5, 7)), 1.0);
+  CHECK_EQ(b.tot->GetEntries(), 0.0);
+  CHECK_EQ(b.rawTot->GetEntries(), 1.0);
+  s.Feed(ndatest::BuildTimeFrame(2, {Frame(kFemA, 2, {ndatest::Leading(5, 0, 100)})}));
+  s.Feed(ndatest::BuildTimeFrame(3, {Frame(kFemA, 3, {ndatest::Trailing(5, 200)})}));
+  CHECK_EQ(a.tot->GetEntries(), 1.0);
+}
+
 void TestFlagsAndExpected() {
   Setup s(1, {kFemA, kFemB});
   s.Feed(ndatest::BuildTimeFrame(1, {Frame(kFemA, 1, {}, 0x0200)}, 2, ::TimeFrame::TF_INCOMPLETE));
@@ -151,6 +169,7 @@ int main() {
   TestFemLabels();
   TestCountsAndContinuity();
   TestFlagsAndExpected();
+  TestReconstructedTot();
   TestSamplingDoesNotCountGaps();
   TestMalformed();
   TestHotChannel();

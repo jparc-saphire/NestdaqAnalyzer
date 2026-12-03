@@ -47,6 +47,7 @@ class ChannelModule : public monitor::Module {
     TH1D* hitPattern = nullptr;
     TH1D* rate = nullptr;
     TH2D* tot = nullptr;
+    TH2D* rawTot = nullptr;
     TH2D* time = nullptr;
     TH1D* kinds = nullptr;
   };

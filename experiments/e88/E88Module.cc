@@ -13,6 +13,7 @@
 
 #include "e88/B2ttRecord.hh"
 #include "format/TdcWord.hh"
+#include "format/PulseWidth.hh"
 #include "modules/FemTable.hh"
 #include "monitor/HistRegistry.hh"
 
@@ -76,7 +77,10 @@ std::string T1LeadingOptions::Text() const {
   os << std::setprecision(17)
      << "quantity T1 - leading time in ns\n"
      << "selection all combinations with min inclusive and max exclusive\n"
-     << "tot_vs_time positive decoded ToT only in ns\n"
+     << "timing_edge 0x0B for detectors and T1\n"
+     << "tot_vs_time positive reconstructed ToT only in ns\n"
+     << "tot_definition t(next 0x0D) - t(0x0B) on the same channel\n"
+     << "tot_pairing within one heartbeat frame with latest start retained\n"
      << "tot_axis_ns 0 500 250\n"
      << "sc_range_ns " << scMinNs << " " << scMaxNs << "\n"
      << "mrpc_range_ns " << mrpcMinNs << " " << mrpcMaxNs << "\n"
@@ -557,9 +561,15 @@ void E88Module::CollectFrame(const format::TimeFrameView& tf, const monitor::Fra
       if (!haveFrame) continue;
       ++fFemFrames[fem];
       const double frameStart = static_cast<double>(SignedFrameDiff(frame, tfFrame)) * kFrameNs;
+      std::vector<std::uint32_t> widths(hbf.nWords, 0);
+      for (const auto& pulse : format::ReconstructPulseWidths(hbf, kind, stream)) {
+        if (pulse.width > 0) widths[pulse.startWordIndex] = pulse.width;
+      }
+      std::size_t wordIndex = 0;
       record.clear();
       recordSize = 0;
       stream.ForEach(hbf, [&](std::uint64_t w, format::WordRole role, std::size_t size) {
+        const auto width = widths[wordIndex++];
         if (role == format::WordRole::kRecordHeader) {
           if (!record.empty()) ++fCounts.b2ttUndecodable;  // previous record was cut short
           record.clear();
@@ -583,11 +593,11 @@ void E88Module::CollectFrame(const format::TimeFrameView& tf, const monitor::Fra
           ++fChannelHits[index];
           auto& s = fPlanes[mc->plane];
           const double t = frameStart + hit.tdc * unit;
-          const double tot = hit.tot * unit;
+          const double tot = width * unit;
           s.hits[mc->segment * s.sideCount + mc->side].push_back(Hit{t, tot});
           s.hitPattern->Fill(mc->segment, s.sideCount == 2 ? 1 - mc->side : 0);  // down (side 1) in the lower row
           s.sideHits[mc->side]->Fill(mc->segment);
-          if (hit.tot > 0) s.tot[mc->side]->Fill(mc->segment, tot);
+          if (width > 0) s.tot[mc->side]->Fill(mc->segment, tot);
           if (s.grid) s.grid->Fill(mc->segment % 3, mc->segment / 3);
           if (index == fT1) {
             fT1Times.push_back(t);

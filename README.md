@@ -177,11 +177,30 @@ hits or pairs across time frames. Heartbeat offsets within a time frame are incl
 The time range and binning match `E88/SC_MRPC/mrpc_minus_sc_pair`: `window.SC_MRPC` in the settings file,
 default -200 to 200 ns with 400 bins. SC1 and SC2 references are kept separate, and channels are listed in
 ascending channel number order. The horizontal axis of the two dimensional distributions is the time
-difference; the vertical axis is that MRPC hit's decoded ToT in ns, with 250 bins from 0 to 500 ns.
+difference; the vertical axis is that MRPC pulse's reconstructed ToT in ns, with 250 bins from 0 to 500 ns.
 Only positive ToT values enter these correlations; hits without ToT still enter the one dimensional plots.
 ToT values at or above 500 ns enter overflow. At the defaults the two new correlations together use about
 1.6 MB per MRPC channel for bin contents. The time differences are uncorrected and ToT is not converted to
 charge. These plots allow inspection of timing dependence on ToT without applying a time walk correction.
+
+ToT is reconstructed for all channels as `t(next 0x0D) - t(0x0B)`: a leading
+`0x0B` starts an interval and the next trailing `0x0D` on the same FEM and channel ends it. This software
+pairing does not rename the protocol edge types or establish their physical polarity.
+Edges are sorted by timestamp within each heartbeat frame. A repeated `0x0B` replaces
+the pending start, and each `0x0D` closes at most one interval. No pairing crosses a
+heartbeat frame boundary. Zero widths and channels with a throttling marker in that
+heartbeat frame do not enter reconstructed ToT plots. There is no upper width cut;
+large widths can enter overflow and can include accidental matches after lost edges.
+Nonzero delimiter flags alone do not suppress pairing.
+
+All detector and T1 timing remains based on `0x0B`, including SC pair means and
+MRPC channel differences. Each ToT correlation attaches the reconstructed width to
+the starting `0x0B` hit. A `0x0B` without a valid width still enters timing distributions.
+Detector ToT plots, `Channels/<IP>/tot`, and both families of ToT correlations use the
+reconstructed width. `Channels/<IP>/raw_tot` preserves the original nonzero encoded
+ToT field for diagnostics. Generic `hit_pattern`, `rate`, `time_in_frame`, and
+`edge_kinds` retain their original raw edge definitions. The input file and raw decoder
+are unchanged. See [the edge storage note](docs/tdc-edge-storage.md).
 
 The E88 module also books `Channels/<IP>/t1_minus_leading/chNN` for every mapped SC and MRPC channel.
 These are one dimensional distributions of T1 leading time minus the individual channel leading time in ns.
@@ -192,7 +211,7 @@ not events. The channel named `T1` in the channel map supplies the reference; a 
 The matching two dimensional distributions are `Channels/<IP>/tot_vs_t1_minus_leading/chNN`.
 The horizontal axis is `T1 - leading time [ns]` in both distributions. The vertical axis of the two dimensional
 distribution is `ToT [ns]`, with 250 bins from 0 to 500 ns, matching the detector ToT plots. It uses the same
-T1 and hit combinations but requires a positive ToT decoded from the leading word. Hits without ToT remain
+T1 and hit combinations but requires a positive ToT reconstructed from the edge pair. Hits without ToT remain
 in the one dimensional distribution only. ToT values at or above 500 ns go into overflow. There is no additional
 ToT window or opposite side coincidence cut. Both folders list channels in ascending channel number order.
 The time axes share the options below. At the defaults each two dimensional histogram uses about 4 MB for bin

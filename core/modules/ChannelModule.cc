@@ -7,6 +7,7 @@
 #include <sstream>
 
 #include "monitor/HistRegistry.hh"
+#include "format/PulseWidth.hh"
 
 namespace nda::modules {
 
@@ -58,6 +59,8 @@ ChannelModule::FemData& ChannelModule::Get(std::uint32_t femId, std::uint32_t fe
   fRegistry->MarkInstant(d->rate);
   d->tot = fRegistry->Book2D(folder, "tot", (label + " ToT;channel;ToT [ns]").c_str(), n, 0, n, fOptions.totBins, 0,
                              totMax);
+  d->rawTot = fRegistry->Book2D(folder, "raw_tot", (label + " raw ToT field;channel;raw ToT [ns]").c_str(),
+                                n, 0, n, fOptions.totBins, 0, totMax);
   d->time = fRegistry->Book2D(folder, "time_in_frame",
                               (label + " leading edge time in the heartbeat frame;channel;time [#mus]").c_str(), n, 0,
                               n, fOptions.timeBins, 0, frameUs);
@@ -100,9 +103,12 @@ void ChannelModule::Process(const format::TimeFrameView& tf, const monitor::Fram
           ++d.leadingWithoutTot;
           d.kinds->Fill(kBinLeadingWithoutTot);
         } else {
-          d.tot->Fill(hit.channel, hit.tot * unit);
+          d.rawTot->Fill(hit.channel, hit.tot * unit);
         }
       });
+      for (const auto& pulse : format::ReconstructPulseWidths(hbf, d.kind, stream)) {
+        if (pulse.width > 0) d.tot->Fill(pulse.channel, pulse.width * unit);
+      }
     }
   }
 }

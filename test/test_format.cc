@@ -10,6 +10,7 @@
 #include "format/Frames.hh"
 #include "format/TdcWord.hh"
 #include "format/WordStream.hh"
+#include "format/PulseWidth.hh"
 
 using namespace nda::format;
 
@@ -46,6 +47,47 @@ void TestWordDecoding() {
   CHECK_EQ(FrameDistance(0xFFFFFE, 2), 4u);
   CHECK_EQ(int(KindOfFemType(::SubTimeFrame::TDC64H)), int(TdcKind::kHighResolution));
   CHECK_EQ(int(KindOfFemType(::SubTimeFrame::TDC64L_V2)), int(TdcKind::kLowResolution));
+}
+
+void TestPulseWidths() {
+  WordStream stream;
+  stream.AddRecordType(0x2b);
+  std::vector<std::uint64_t> words = {
+      ndatest::Trailing(1, 130), ndatest::Leading(1, 999, 100), ndatest::Leading(1, 999, 110),
+      ndatest::Trailing(1, 90), ndatest::Trailing(1, 140), ndatest::Leading(1, 999, 200),
+      ndatest::Leading(2, 999, 100), ndatest::Trailing(2, 100),
+      ndatest::Leading(3, 999, 100), ndatest::Trailing(3, 9000000),
+      ndatest::Leading(4, 999, 100), ndatest::Trailing(4, 150),
+      (std::uint64_t{kThrottlingT1Start} << 58) | (std::uint64_t{4} << 51),
+      (std::uint64_t{0x2b} << 58) | (std::uint64_t{3} << 44),
+      ndatest::Leading(5, 999, 10), ndatest::Trailing(5, 20),
+      ndatest::Delimiter1(1, 0x200), ndatest::Delimiter2(0, 0)};
+  auto pulses = ReconstructPulseWidths({words.data(), words.size()}, TdcKind::kHighResolution, stream);
+  CHECK_EQ(pulses.size(), std::size_t{6});
+  CHECK_EQ(pulses[0].start, 100u);
+  CHECK_EQ(pulses[0].width, 0u);
+  CHECK_EQ(pulses[1].start, 110u);
+  CHECK_EQ(pulses[1].width, 20u);
+  CHECK_EQ(pulses[2].width, 0u);
+  CHECK_EQ(pulses[3].width, 0u);
+  CHECK_EQ(pulses[4].width, 8999900u);
+  CHECK_EQ(pulses[5].width, 0u);
+  words = {ndatest::Trailing(1, 210)};
+  CHECK(ReconstructPulseWidths({words.data(), words.size()}, TdcKind::kHighResolution, stream).empty());
+  words = {0x342800000ce9288cULL, 0x2c2800000ce93439ULL};
+  pulses = ReconstructPulseWidths({words.data(), words.size()}, TdcKind::kHighResolution, stream);
+  CHECK_EQ(pulses.size(), std::size_t{1});
+  CHECK_EQ(pulses[0].channel, 5u);
+  CHECK_EQ(pulses[0].start, 216609849u);
+  CHECK_EQ(pulses[0].width, 0u);
+  auto lr = [](std::uint8_t head, std::uint32_t t) {
+    return (std::uint64_t{head} << 58) | (std::uint64_t{200} << 50) | (std::uint64_t{t} << 15);
+  };
+  words = {lr(kTrailing, 150), lr(kLeading, 100)};
+  pulses = ReconstructPulseWidths({words.data(), words.size()}, TdcKind::kLowResolution, stream);
+  CHECK_EQ(pulses.size(), std::size_t{1});
+  CHECK_EQ(pulses[0].channel, 200u);
+  CHECK_EQ(pulses[0].width, 50u);
 }
 
 ndatest::Stf MakeStf(std::uint32_t fem, std::uint32_t frame, int nHits) {
@@ -184,6 +226,7 @@ void TestWordStream() {
 
 int main() {
   TestWordDecoding();
+  TestPulseWidths();
   TestParse();
   TestFileReader();
   TestWordStream();
