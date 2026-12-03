@@ -142,6 +142,14 @@ E88Module::E88Module(E88Config config) : fConfig(std::move(config)) {
     if (left.femId != right.femId) return left.femId < right.femId;
     return left.channel < right.channel;
   });
+  for (const auto& state : fLeadingChannels) {
+    const auto& channel = fConfig.channels.channels[state.mapIndex];
+    if (planes[channel.plane].detector == "MRPC") {
+      MrpcScChannel mrpc;
+      mrpc.mapIndex = state.mapIndex;
+      fMrpcScChannels.push_back(mrpc);
+    }
+  }
   if (fT1 >= 0) fLeadingFrames.emplace(fConfig.channels.channels[fT1].femId, LeadingFrames{});
   fChannelHits.assign(fConfig.channels.channels.size(), 0);
 }
@@ -263,6 +271,24 @@ void E88Module::Book(monitor::HistRegistry& r) {
     }
   }
 
+  for (auto& state : fMrpcScChannels) {
+    const auto& channel = fConfig.channels.channels[state.mapIndex];
+    const std::string folder = "Channels/" + modules::FemLabel(channel.femId);
+    const std::string name = "ch" + std::string(channel.channel < 10 ? "0" : "") + std::to_string(channel.channel);
+    const double lo = fMrpcMinusSc->GetXaxis()->GetXmin(), hi = fMrpcMinusSc->GetXaxis()->GetXmax();
+    const int bins = fMrpcMinusSc->GetNbinsX();
+    for (int sc = 0; sc < 2; ++sc) {
+      const std::string reference = "SC" + std::to_string(sc + 1) + " pair mean time";
+      const std::string quantity = "MRPC leading time - " + reference;
+      const std::string path = "leading_minus_sc" + std::to_string(sc + 1) + "_pair";
+      state.time[sc] = r.Book1D(folder + "/" + path, name, channel.name + " " + quantity + ";" +
+                               quantity + " [ns];combinations", bins, lo, hi);
+      state.totVsTime[sc] = r.Book2D(folder + "/tot_vs_" + path, name, channel.name + " ToT vs " + quantity + ";" +
+                                    quantity + " [ns];MRPC ToT [ns];combinations", bins, lo, hi, 250, 0, 500);
+      state.totVsTime[sc]->SetOption("COLZ");
+    }
+  }
+
   // Selection of the SC coincidence filter: a time frame with an up/down pair in any SC segment.
   const std::string f = "E88/SC pair TF";
   fScPairTf = r.Book1D(f, "counts", "Time frames with an SC up/down pair;;time frames", 2, 0.5, 2.5);
@@ -360,6 +386,7 @@ void E88Module::Process(const format::TimeFrameView& tf, const monitor::FrameCon
   // Two-ended coincidences; SC pairs give the time origins.
   const auto& planes = fConfig.detectors.planes;
   std::vector<char> used;
+  std::array<std::vector<double>, 2> scOrigins;
   for (std::size_t pi = 0; pi < fPlanes.size(); ++pi) {
     auto& s = fPlanes[pi];
     if (s.pairWindow <= 0) continue;
@@ -390,13 +417,19 @@ void E88Module::Process(const format::TimeFrameView& tf, const monitor::FrameCon
         ++s.pairsTotal;
         s.pairs->Fill(seg);
         s.pairDt->Fill(seg, bestDt);
-        if (isSc) fOrigins.push_back(0.5 * (ha.t + b[best].t));
-        else if (planes[pi].detector == "MRPC") fMrpcPairs.push_back(0.5 * (ha.t + b[best].t));
+        if (isSc) {
+          const double mean = 0.5 * (ha.t + b[best].t);
+          fOrigins.push_back(mean);
+          if (planes[pi].layer == 0 && planes[pi].module >= 0 && planes[pi].module < 2)
+            scOrigins[planes[pi].module].push_back(mean);
+        } else if (planes[pi].detector == "MRPC") fMrpcPairs.push_back(0.5 * (ha.t + b[best].t));
       }
     }
   }
   std::sort(fOrigins.begin(), fOrigins.end());
   std::sort(fMrpcPairs.begin(), fMrpcPairs.end());
+  for (auto& origins : scOrigins) std::sort(origins.begin(), origins.end());
+  FillMrpcScLeading(scOrigins);
 
   // MRPC pairs against SC pairs: the distribution of the mean-time difference and the coincidences of the filter.
   fScMrpcTf->Fill(1);
@@ -558,6 +591,43 @@ const TH2D* E88Module::TotVsT1Leading(std::uint32_t fem, int channel) const {
     if (mapped.femId == fem && mapped.channel == channel) return state.totVsTime;
   }
   return nullptr;
+}
+
+const TH1D* E88Module::MrpcLeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const {
+  if (scModule < 0 || scModule >= 2) return nullptr;
+  for (const auto& state : fMrpcScChannels) {
+    const auto& mapped = fConfig.channels.channels[state.mapIndex];
+    if (mapped.femId == fem && mapped.channel == channel) return state.time[scModule];
+  }
+  return nullptr;
+}
+
+const TH2D* E88Module::TotVsMrpcLeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const {
+  if (scModule < 0 || scModule >= 2) return nullptr;
+  for (const auto& state : fMrpcScChannels) {
+    const auto& mapped = fConfig.channels.channels[state.mapIndex];
+    if (mapped.femId == fem && mapped.channel == channel) return state.totVsTime[scModule];
+  }
+  return nullptr;
+}
+
+void E88Module::FillMrpcScLeading(const std::array<std::vector<double>, 2>& origins) {
+  for (auto& state : fMrpcScChannels) {
+    const auto& channel = fConfig.channels.channels[state.mapIndex];
+    const auto& plane = fPlanes[channel.plane];
+    const auto& hits = plane.hits[channel.segment * plane.sideCount + channel.side];
+    for (int sc = 0; sc < 2; ++sc) {
+      const double lo = state.time[sc]->GetXaxis()->GetXmin(), hi = state.time[sc]->GetXaxis()->GetXmax();
+      for (const auto& hit : hits) {
+        auto pair = std::upper_bound(origins[sc].begin(), origins[sc].end(), hit.t - hi);
+        for (; pair != origins[sc].end() && *pair <= hit.t - lo; ++pair) {
+          const double dt = hit.t - *pair;
+          state.time[sc]->Fill(dt);
+          if (hit.tot > 0) state.totVsTime[sc]->Fill(dt, hit.tot);
+        }
+      }
+    }
+  }
 }
 
 void E88Module::ClearT1Leading() {

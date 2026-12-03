@@ -148,6 +148,32 @@ type of its B2TT records itself).
 
 ### E88 monitor
 
+For each mapped MRPC channel, the E88 module books four distributions below `Channels/<IP>`:
+
+| Folder | Quantity |
+|---|---|
+| `leading_minus_sc1_pair/chNN` | MRPC channel leading time minus SC1 pair mean time |
+| `leading_minus_sc2_pair/chNN` | MRPC channel leading time minus SC2 pair mean time |
+| `tot_vs_leading_minus_sc1_pair/chNN` | MRPC ToT versus the SC1 time difference |
+| `tot_vs_leading_minus_sc2_pair/chNN` | MRPC ToT versus the SC2 time difference |
+
+SC1 is detector SC, module 0, layer 0; SC2 is detector SC, module 1, layer 0. The existing SC pairing
+algorithm matches up and down hits within each segment using `sc_pair_window` and averages their times.
+Every resulting pair from every segment of the selected SC is a separate reference. Every MRPC leading hit
+is combined with all such references in the same time frame whose difference is in the histogram range,
+including the lower bound and excluding the upper bound. No T1, MRPC pair, or `e88sw_mrpc` coincidence is
+required. Entries count combinations, including accidental combinations. These distributions do not carry
+hits or pairs across time frames. Heartbeat offsets within a time frame are included.
+
+The time range and binning match `E88/SC_MRPC/mrpc_minus_sc_pair`: `window.SC_MRPC` in the settings file,
+default -200 to 200 ns with 400 bins. SC1 and SC2 references are kept separate, and channels are listed in
+ascending channel number order. The horizontal axis of the two dimensional distributions is the time
+difference; the vertical axis is that MRPC hit's decoded ToT in ns, with 250 bins from 0 to 500 ns.
+Only positive ToT values enter these correlations; hits without ToT still enter the one dimensional plots.
+ToT values at or above 500 ns enter overflow. At the defaults the two new correlations together use about
+1.6 MB per MRPC channel for bin contents. The time differences are uncorrected and ToT is not converted to
+charge. These plots allow inspection of timing dependence on ToT without applying a time walk correction.
+
 The E88 module also books `Channels/<IP>/t1_minus_leading/chNN` for every mapped SC and MRPC channel.
 These are one dimensional distributions of T1 leading time minus the individual channel leading time in ns.
 Every combination in the configured range is counted once, including hits without ToT and hits without an

@@ -8,6 +8,7 @@
 // Per channel T1 leading distributions also join adjacent complete heartbeat ranges
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -91,6 +92,9 @@ class E88Module : public monitor::Module {
   const TH1D* ScMrpcTf() const { return fScMrpcTf; }
   const TH1D* T1Leading(std::uint32_t fem, int channel) const;
   const TH2D* TotVsT1Leading(std::uint32_t fem, int channel) const;
+  // SC module zero selects SC1 and module one selects SC2
+  const TH1D* MrpcLeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const;
+  const TH2D* TotVsMrpcLeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const;
   // Histogram folder of a plane below E88/ (for example SC1, AC/SUM_QTC); see DisplayFolder in E88Module.cc.
   static std::string DisplayFolder(const Plane& plane);
   // Range [ns] of the time relative to the nearest SC mean time that the plane's histograms show (dt_sc_meantime).
@@ -140,10 +144,16 @@ class E88Module : public monitor::Module {
     bool seen = false;
     bool valid = true;
   };
+  struct MrpcScChannel {
+    std::size_t mapIndex = 0;
+    std::array<TH1D*, 2> time{};
+    std::array<TH2D*, 2> totVsTime{};
+  };
 
   void CollectFrame(const format::TimeFrameView& tf, const monitor::FrameContext& ctx);
   void FillT1Leading(const format::TimeFrameView& tf, const monitor::FrameContext& ctx);
   void ClearT1Leading();
+  void FillMrpcScLeading(const std::array<std::vector<double>, 2>& origins);
   void HandleRecord(const std::uint64_t* words, std::size_t n, std::uint32_t tfFrame, double runSeconds);
   void AddT1(double t);
   void AddRecord(double t);
@@ -152,6 +162,7 @@ class E88Module : public monitor::Module {
   E88Config fConfig;
   std::vector<PlaneState> fPlanes;
   std::vector<LeadingChannel> fLeadingChannels;
+  std::vector<MrpcScChannel> fMrpcScChannels;
   std::unordered_map<std::uint32_t, LeadingFrames> fLeadingFrames;
   std::vector<double> fLeadingT1;
   int fT1 = -1;  // index of the channel named "T1" in the channel map

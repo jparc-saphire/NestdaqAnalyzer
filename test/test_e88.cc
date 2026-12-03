@@ -599,6 +599,98 @@ void TestT1LeadingAgainstAllPairs() {
     CHECK_EQ(actualTot->GetBinContent(bin), expectedTot.GetBinContent(bin));
 }
 
+void TestMrpcScLeading() {
+  auto config = LeadingConfig();
+  config.settings.Set("window.SC_MRPC", {"-100", "150"});
+  config.detectors.planes.push_back(e88::Plane{"SC", 1, 0, 1, 2, "LT"});
+  config.detectors.planes.push_back(e88::Plane{"MRPC", 1, 0, 1, 2, "LT"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 0, 4, 0, 0, "SC2-U"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 1, 4, 0, 1, "SC2-D"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 4, 5, 0, 0, "MRPC2-U"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 5, 5, 0, 1, "MRPC2-D"});
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup s(config);
+  s.Feed(10, {Frame(kFem, ::SubTimeFrame::TDC64H, 10,
+                    {Hit(0, 1090), Hit(1, 1110), Hit(0, 990), Hit(1, 1010), Hit(2, 995), Hit(3, 1005),
+                     Hit(4, 1150, 30), Hit(4, 1050, 10), Hit(4, 900, 0), ndatest::Trailing(5, 1060 * 1024)}),
+              Frame(kReceiver, ::SubTimeFrame::TDC64H, 10,
+                    {Hit(0, 1120), Hit(1, 1140), Hit(0, 1020), Hit(1, 1040), Hit(4, 1080, 40)})});
+  const auto* sc1 = s.module->MrpcLeadingMinusScPair(kFem, 4, 0);
+  const auto* sc2 = s.module->MrpcLeadingMinusScPair(kFem, 4, 1);
+  const auto* tot1 = s.module->TotVsMrpcLeadingMinusScPair(kFem, 4, 0);
+  const auto* tot2 = s.module->TotVsMrpcLeadingMinusScPair(kFem, 4, 1);
+  CHECK(sc1 && sc2 && tot1 && tot2);
+  CHECK_EQ(sc1->GetEntries(), 6.0);
+  CHECK_EQ(At(sc1, 50), 3.0);
+  CHECK_EQ(At(sc1, -50), 1.0);
+  CHECK_EQ(At(sc1, -100), 2.0);
+  CHECK_EQ(sc1->GetBinContent(sc1->GetNbinsX() + 1), 0.0);
+  CHECK_EQ(sc2->GetEntries(), 4.0);
+  CHECK_EQ(At(sc2, 20), 2.0);
+  CHECK_EQ(At(sc2, -80), 1.0);
+  CHECK_EQ(At(sc2, 120), 1.0);
+  CHECK_EQ(tot1->GetEntries(), 4.0);
+  CHECK_EQ(At(tot1, 50, 10), 2.0);
+  CHECK_EQ(At(tot1, -50, 10), 1.0);
+  CHECK_EQ(At(tot1, 50, 30), 1.0);
+  CHECK_EQ(tot2->GetEntries(), 4.0);
+  CHECK_EQ(At(tot2, 120, 30), 1.0);
+  CHECK_EQ(At(tot2, -80, 10), 1.0);
+  CHECK_EQ(s.module->MrpcLeadingMinusScPair(kReceiver, 4, 0)->GetEntries(), 3.0);
+  CHECK_EQ(s.module->MrpcLeadingMinusScPair(kReceiver, 4, 1)->GetEntries(), 2.0);
+  CHECK_EQ(At(s.module->TotVsMrpcLeadingMinusScPair(kReceiver, 4, 0), 80, 40), 2.0);
+  CHECK_EQ(s.module->MrpcLeadingMinusScPair(kFem, 5, 0)->GetEntries(), 0.0);
+  CHECK(s.module->MrpcLeadingMinusScPair(kFem, 0, 0) == nullptr);
+  CHECK(s.module->MrpcLeadingMinusScPair(kFem, 4, 2) == nullptr);
+  CHECK(s.module->TotVsMrpcLeadingMinusScPair(kFem, 4, -1) == nullptr);
+  CHECK_EQ(s.module->Pairs(1), std::uint64_t{0});
+  CHECK_EQ(s.module->GetCounts().t1, std::uint64_t{0});
+  CHECK_EQ(sc1->GetXaxis()->GetXmin(), -100.0);
+  CHECK_EQ(sc1->GetXaxis()->GetXmax(), 150.0);
+  CHECK_EQ(tot1->GetNbinsX(), sc1->GetNbinsX());
+  CHECK_EQ(std::string(tot2->GetXaxis()->GetTitle()), std::string("MRPC leading time - SC2 pair mean time [ns]"));
+  TMemFile file("mrpc_sc.root", "RECREATE");
+  s.registry.Write(&file);
+  CHECK(file.Get<TH1D>("Channels/192.0.2.16/leading_minus_sc1_pair/ch04") != nullptr);
+  auto* saved = file.Get<TH2D>("Channels/192.0.2.16/tot_vs_leading_minus_sc2_pair/ch04");
+  CHECK(saved != nullptr);
+  if (saved) CHECK_EQ(At(saved, 120, 30), 1.0);
+  s.engine.Reset();
+  CHECK_EQ(sc1->GetEntries(), 0.0);
+  CHECK_EQ(sc2->GetEntries(), 0.0);
+  CHECK_EQ(tot1->GetEntries(), 0.0);
+  CHECK_EQ(tot2->GetEntries(), 0.0);
+}
+
+void TestMrpcScLeadingFrames() {
+  LeadingSetup s;
+  const auto* h = s.module->MrpcLeadingMinusScPair(kFem, 4, 0);
+  const auto* tot = s.module->TotVsMrpcLeadingMinusScPair(kFem, 4, 0);
+  s.FeedHits(10, {Hit(0, 524278), Hit(1, 524278)});
+  s.FeedHits(11, {Hit(4, 20)});
+  CHECK_EQ(h->GetEntries(), 0.0);
+  s.FeedHits(12, {Hit(4, 524278)});
+  s.FeedHits(13, {Hit(0, 20), Hit(1, 20)});
+  CHECK_EQ(h->GetEntries(), 0.0);
+  auto multi = Frame(kFem, ::SubTimeFrame::TDC64H, 20, {Hit(0, 524278), Hit(1, 524278)});
+  multi.frames.push_back(Frame(kFem, ::SubTimeFrame::TDC64H, 21, {Hit(4, 20, 600)}).frames.front());
+  s.Feed(20, {multi});
+  CHECK_EQ(h->GetEntries(), 1.0);
+  CHECK_EQ(At(h, 30), 1.0);
+  CHECK_EQ(tot->GetEntries(), 1.0);
+  CHECK_EQ(At(tot, 30, 600), 1.0);
+  CHECK_EQ(s.module->MrpcLeadingMinusScPair(kFem, 4, 1)->GetEntries(), 0.0);
+  s.FeedHits(22, {Hit(0, 1000), Hit(1, 1100), Hit(4, 1050)});
+  CHECK_EQ(h->GetEntries(), 1.0);
+  s.engine.Reset();
+  s.FeedHits(23, {Hit(4, 10)});
+  CHECK_EQ(h->GetEntries(), 0.0);
+  CHECK_EQ(tot->GetEntries(), 0.0);
+}
+
 void TestT1LeadingOptions() {
   e88::ParamOptions options;
   e88::T1LeadingOptions parsed;
@@ -647,6 +739,8 @@ int main() {
   TestT1LeadingBoardsAndPlanes();
   TestT1LeadingAgainstAllPairs();
   TestT1LeadingOptions();
+  TestMrpcScLeading();
+  TestMrpcScLeadingFrames();
   std::system(("rm -rf " + gDir).c_str());
   if (gFailures) {
     std::cerr << gFailures << " check(s) failed\n";
