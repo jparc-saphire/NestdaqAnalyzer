@@ -174,7 +174,7 @@ void E88Module::Book(monitor::HistRegistry& r) {
   r.MarkInstant(fB2ttVsTime);
   fB2ttVsTime->SetCanExtend(TH1::kXaxis);
   const double* ts = fConfig.t1SearchNs;
-  fT1MinusSc = r.Book1D(t, "t1_minus_sc_meantime", "T1 - SC mean time;#Deltat [ns];candidates",
+  fT1MinusSc = r.Book1D("DAQ/analysis", "t1_minus_sc_meantime", "T1 - SC mean time;#Deltat [ns];candidates",
                         std::max(50, std::min(4000, static_cast<int>(std::lround(4 * (ts[1] - ts[0]))))), ts[0], ts[1]);
   const double* bs = fConfig.b2ttSearchNs;
   fB2ttMinusT1 = r.Book1D(t, "b2tt_minus_t1", "B2TT record time - T1;#Deltat [ns];pairs",
@@ -184,7 +184,7 @@ void E88Module::Book(monitor::HistRegistry& r) {
 
   // Selection of the SC and MRPC coincidence filter: an SC pair and an MRPC pair (each the mean time of the up and down of a
   // counter, the counters of a detector ORed) whose mean times differ by a value in the window e88sw_mrpc.
-  const std::string sm = "E88/SC_MRPC";
+  const std::string sm = "DAQ/analysis";  // with the other checks of whether the selections can work
   {
     const double lo = fConfig.settings.Number("window.SC_MRPC", 0, -200), hi = fConfig.settings.Number("window.SC_MRPC", 1, 200);
     fMrpcMinusSc = r.Book1D(sm, "mrpc_minus_sc_pair", "MRPC pair - SC pair mean time;#Deltat [ns];pairs",
