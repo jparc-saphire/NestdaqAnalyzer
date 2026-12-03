@@ -82,6 +82,11 @@ class E88Module : public monitor::Module {
   const TH1D* PassVsWindow() const { return fPassVsWindow; }
   const TH1D* ExcessSummary() const { return fExcessSummary; }
   const TH1D* ScPairsPerTf() const { return fScPairsPerTf; }
+  const TH2D* CorrSignal() const { return fCorrSignal; }
+  const TH2D* CorrSideband() const { return fCorrSideband; }
+  const TH2D* CorrExcess() const { return fCorrExcess; }
+  const TH2D* CorrSignalQuiet() const { return fCorrSignalQuiet; }
+  const TH2D* CorrExcessQuiet() const { return fCorrExcessQuiet; }
   // Histogram folder of a plane below E88/ (for example SC1, AC/SUM_QTC); see DisplayFolder in E88Module.cc.
   static std::string DisplayFolder(const Plane& plane);
   // Range [ns] of the time relative to the nearest SC mean time that the plane's histograms show (dt_sc_meantime).
@@ -132,6 +137,11 @@ class E88Module : public monitor::Module {
   std::vector<std::string> fDead;
   std::vector<double> fOrigins;      // SC mean times of the current time frame (ns from the time frame start)
   std::vector<double> fMrpcPairs;    // MRPC pair mean times of the current time frame, same reference
+  // Counter of each pair of fOrigins and fMrpcPairs (same order): SC axis index (the segments of the SC planes one after the other)
+  // and MRPC axis index (the segments of the MRPC planes one after the other).
+  std::vector<int> fOriginCounters, fMrpcCounters;
+  std::vector<int> fPlaneOffset;  // per plane: first index on its detector's axis
+  int fNumScCounters = 0, fNumMrpcCounters = 0;
   std::vector<double> fT1Times;      // same reference
   std::vector<double> fRecordTimes;  // same reference
   std::deque<Pending> fPendingT1;
@@ -179,6 +189,16 @@ class E88Module : public monitor::Module {
   TH1D* fExcessVsTime = nullptr;      // signal window minus scaled sidebands per second
   TH1D* fSignificanceVsTime = nullptr;  // significance of the cumulative excess
   TH1D* fExcessSummary = nullptr;     // bins: signal window, scaled sidebands, excess
+  // Which SC counter is hit together with which MRPC strip (pairs whose time difference is in the signal window), the same for the
+  // sidebands scaled to the signal window, and the excess: to check the acceptance pattern of the matrix trigger.
+  TH2D* fCorrSignal = nullptr;
+  TH2D* fCorrSideband = nullptr;
+  TH2D* fCorrExcess = nullptr;
+  // The same without the noisy MRPC strips: a strip is left out when its count in the signal window is more than
+  // analysis_noisy_factor (default 3) times the median over the strips. The left-out strips are named in the title.
+  TH2D* fCorrSignalQuiet = nullptr;
+  TH2D* fCorrExcessQuiet = nullptr;
+  double fNoisyFactor = 3;
   double fSignalNs[2] = {-10, 6};
   double fSidebandNs[2] = {20, 60};
   std::uint64_t fPassWindow[kNumPassWindows] = {};

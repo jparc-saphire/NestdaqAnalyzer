@@ -18,6 +18,7 @@
 #include "monitor/HistRegistry.hh"
 
 #include <TH1D.h>
+#include <TH2D.h>
 #include "util/Sha256.hh"
 
 using namespace nda;
@@ -423,6 +424,17 @@ void TestNoise() {
   CHECK_EQ(s->GetBinContent(1), 1.0);                       // signal window -10..+6: the +3 ns pair
   CHECK_EQ(s->GetBinContent(2), 1.0 * 16.0 / 80.0);         // one pair in the sidebands (+25), scaled by 16 / 80
   CHECK_EQ(e->ScPairsPerTf()->GetEntries(), 5.0);
+  // SC counter against MRPC strip: the +3 ns pair is in the signal window, the +25 ns pair in a sideband (weight 16 / 80).
+  const TH2D* cs = e->CorrSignal();
+  CHECK(cs && cs->GetNbinsX() == 2 && cs->GetNbinsY() == 1);
+  CHECK_EQ(cs->GetBinContent(1, 1), 1.0);
+  CHECK_EQ(cs->GetEntries(), 1.0);
+  CHECK_EQ(e->CorrSideband()->GetBinContent(1, 1), 16.0 / 80.0);
+  CHECK_EQ(e->CorrExcess()->GetBinContent(1, 1), 1.0 - 16.0 / 80.0);
+  CHECK_EQ(e->CorrExcess()->GetBinContent(2, 1), 0.0);
+  // One MRPC strip only: it is its own median, so none is left out.
+  CHECK_EQ(e->CorrExcessQuiet()->GetBinContent(1, 1), 1.0 - 16.0 / 80.0);
+  CHECK(std::string(e->CorrExcessQuiet()->GetTitle()).find("no strip left out") != std::string::npos);
   CHECK(std::string(w->GetName()) == "pass_fraction_vs_window");
   engine.EndRun();
 }

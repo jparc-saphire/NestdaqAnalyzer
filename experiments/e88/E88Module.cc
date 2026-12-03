@@ -86,7 +86,15 @@ void E88Config::ApplySettings() {
 E88Module::E88Module(E88Config config) : fConfig(std::move(config)) {
   const auto& planes = fConfig.detectors.planes;
   fPlanes.resize(planes.size());
+  fPlaneOffset.assign(planes.size(), 0);
   for (std::size_t i = 0; i < planes.size(); ++i) {
+    if (planes[i].nSides == 2 && planes[i].detector == "SC") {
+      fPlaneOffset[i] = fNumScCounters;
+      fNumScCounters += planes[i].nSegments;
+    } else if (planes[i].nSides == 2 && planes[i].detector == "MRPC") {
+      fPlaneOffset[i] = fNumMrpcCounters;
+      fNumMrpcCounters += planes[i].nSegments;
+    }
     auto& s = fPlanes[i];
     s.sideCount = planes[i].nSides;
     s.hits.resize(static_cast<std::size_t>(planes[i].nSegments * planes[i].nSides));
@@ -177,7 +185,7 @@ void E88Module::Book(monitor::HistRegistry& r) {
   fT1MinusSc = r.Book1D("DAQ/analysis", "t1_minus_sc_meantime", "T1 - SC mean time;#Deltat [ns];candidates",
                         std::max(50, std::min(4000, static_cast<int>(std::lround(4 * (ts[1] - ts[0]))))), ts[0], ts[1]);
   const double* bs = fConfig.b2ttSearchNs;
-  fB2ttMinusT1 = r.Book1D(t, "b2tt_minus_t1", "B2TT record time - T1;#Deltat [ns];pairs",
+  fB2ttMinusT1 = r.Book1D("DAQ/analysis", "b2tt_minus_t1", "B2TT record time - T1;#Deltat [ns];pairs",
                           std::max(50, std::min(4000, static_cast<int>(std::lround(bs[1] - bs[0])))), bs[0], bs[1]);
   fEventIdStep = r.Book1D(t, "event_id_step", "Event id step between B2TT records (same spill);step;records", 13,
                           -2.5, 10.5);
@@ -246,6 +254,24 @@ void E88Module::Book(monitor::HistRegistry& r) {
   fExcessSummary->GetXaxis()->SetBinLabel(1, "signal window");
   fExcessSummary->GetXaxis()->SetBinLabel(2, "sidebands (scaled)");
   fExcessSummary->GetXaxis()->SetBinLabel(3, "excess");
+
+  // SC counter against MRPC strip for the pairs of the signal window (and the scaled sidebands): the pattern to compare with the
+  // acceptance of the matrix trigger. The SC axis runs over the segments of the SC planes one after the other (SC1 first), the MRPC
+  // axis over the segments of the MRPC planes (plate * 8 + strip).
+  if (fNumScCounters > 0 && fNumMrpcCounters > 0) {
+    const std::string sig = "t(MRPC pair) - t(SC pair) in [" + std::to_string(static_cast<int>(fSignalNs[0])) + ", " +
+                            std::to_string(static_cast<int>(fSignalNs[1])) + "] ns";
+    const std::string axes = ";SC counter (SC1, then SC2);MRPC strip (plate * 8 + strip)";
+    auto book = [&](const char* name, const std::string& title) {
+      return r.Book2D(a, name, (title + axes).c_str(), fNumScCounters, 0, fNumScCounters, fNumMrpcCounters, 0, fNumMrpcCounters);
+    };
+    fCorrSignal = book("sc_mrpc_correlation", "SC and MRPC pairs, " + sig);
+    fCorrSideband = book("sc_mrpc_correlation_sideband", "SC and MRPC pairs in the sidebands, scaled to the signal window");
+    fCorrExcess = book("sc_mrpc_correlation_excess", "SC and MRPC pairs: signal window minus scaled sidebands");
+    fNoisyFactor = fConfig.settings.Number("analysis_noisy_factor", 0, fNoisyFactor);
+    fCorrSignalQuiet = book("sc_mrpc_correlation_quiet", "SC and MRPC pairs, signal window, without noisy MRPC strips");
+    fCorrExcessQuiet = book("sc_mrpc_correlation_excess_quiet", "SC and MRPC pairs: signal window minus scaled sidebands, without noisy MRPC strips");
+  }
 
   // Records of the B2TT receiver.
   const std::string b = "DAQ/B2TT";
@@ -331,6 +357,8 @@ void E88Module::Process(const format::TimeFrameView& tf, const monitor::FrameCon
   }
   fOrigins.clear();
   fMrpcPairs.clear();
+  fOriginCounters.clear();
+  fMrpcCounters.clear();
   fT1Times.clear();
   fRecordTimes.clear();
 
@@ -369,13 +397,32 @@ void E88Module::Process(const format::TimeFrameView& tf, const monitor::FrameCon
         ++s.pairsTotal;
         s.pairs->Fill(seg);
         s.pairDt->Fill(seg, bestDt);
-        if (isSc) fOrigins.push_back(0.5 * (ha.t + b[best].t));
-        else if (planes[pi].detector == "MRPC") fMrpcPairs.push_back(0.5 * (ha.t + b[best].t));
+        if (isSc) {
+          fOrigins.push_back(0.5 * (ha.t + b[best].t));
+          fOriginCounters.push_back(fPlaneOffset[pi] + seg);
+        } else if (planes[pi].detector == "MRPC") {
+          fMrpcPairs.push_back(0.5 * (ha.t + b[best].t));
+          fMrpcCounters.push_back(fPlaneOffset[pi] + seg);
+        }
       }
     }
   }
-  std::sort(fOrigins.begin(), fOrigins.end());
-  std::sort(fMrpcPairs.begin(), fMrpcPairs.end());
+  // Sort the pair times together with their counters.
+  auto sortTogether = [](std::vector<double>& times, std::vector<int>& counters) {
+    std::vector<std::size_t> order(times.size());
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) { return times[x] < times[y]; });
+    std::vector<double> t(times.size());
+    std::vector<int> c(times.size());
+    for (std::size_t i = 0; i < order.size(); ++i) {
+      t[i] = times[order[i]];
+      c[i] = counters[order[i]];
+    }
+    times.swap(t);
+    counters.swap(c);
+  };
+  sortTogether(fOrigins, fOriginCounters);
+  sortTogether(fMrpcPairs, fMrpcCounters);
 
   // MRPC pairs against SC pairs: the distribution of the mean-time difference and the coincidences of the filter.
   fScMrpcTf->Fill(1);
@@ -665,18 +712,23 @@ void E88Module::AnalyseNoise(std::size_t second) {
   double nearest = 1e300;  // smallest |MRPC pair - SC pair| of the time frame, within reach
   bool kept = false;       // an SC pair and an MRPC pair with a difference inside the window of the filter
   auto first = fOrigins.begin();  // both lists are sorted: the start of the range only moves forward
-  for (double m : fMrpcPairs) {
+  const double sideScale = (fSignalNs[1] - fSignalNs[0]) / (2 * (fSidebandNs[1] - fSidebandNs[0]));
+  for (std::size_t mi = 0; mi < fMrpcPairs.size(); ++mi) {
+    const double m = fMrpcPairs[mi];
     while (first != fOrigins.end() && *first < m - reach) ++first;
     for (auto o = first; o != fOrigins.end() && *o <= m + reach; ++o) {
       const double dt = m - *o;
+      const int sc = fOriginCounters[static_cast<std::size_t>(o - fOrigins.begin())];
       nearest = std::min(nearest, std::fabs(dt));
       if (dt >= lo && dt <= hi) kept = true;
       if (dt >= fSignalNs[0] && dt <= fSignalNs[1]) {
         ++fSignalPairs;
         ++fSignalPerSecond[second];
+        if (fCorrSignal) fCorrSignal->Fill(sc, fMrpcCounters[mi]);
       } else if (std::fabs(dt) >= fSidebandNs[0] && std::fabs(dt) <= fSidebandNs[1]) {
         ++fSidebandPairs;
         ++fSidebandPerSecond[second];
+        if (fCorrSideband) fCorrSideband->Fill(sc, fMrpcCounters[mi], sideScale);
       }
     }
   }
@@ -737,6 +789,34 @@ void E88Module::Update() {
     fExcessSummary->SetBinContent(1, static_cast<double>(fSignalPairs));
     fExcessSummary->SetBinContent(2, scale * static_cast<double>(fSidebandPairs));
     fExcessSummary->SetBinContent(3, static_cast<double>(fSignalPairs) - scale * static_cast<double>(fSidebandPairs));
+  }
+  if (fCorrExcess) {
+    fCorrExcess->Reset();
+    fCorrExcess->Add(fCorrSignal, fCorrSideband, 1, -1);
+    // Leave out the MRPC strips that are far above the others in the signal window.
+    const int ny = fCorrSignal->GetNbinsY(), nx = fCorrSignal->GetNbinsX();
+    std::vector<double> total(static_cast<std::size_t>(ny), 0);
+    for (int y = 1; y <= ny; ++y)
+      for (int x = 1; x <= nx; ++x) total[static_cast<std::size_t>(y - 1)] += fCorrSignal->GetBinContent(x, y);
+    std::vector<double> sorted = total;
+    std::sort(sorted.begin(), sorted.end());
+    const double median = sorted.empty() ? 0 : 0.5 * (sorted[(sorted.size() - 1) / 2] + sorted[sorted.size() / 2]);
+    std::string left;
+    fCorrSignalQuiet->Reset();
+    fCorrExcessQuiet->Reset();
+    for (int y = 1; y <= ny; ++y) {
+      if (median > 0 && total[static_cast<std::size_t>(y - 1)] > fNoisyFactor * median) {
+        left += (left.empty() ? "" : ",") + std::to_string(y - 1);
+        continue;
+      }
+      for (int x = 1; x <= nx; ++x) {
+        fCorrSignalQuiet->SetBinContent(x, y, fCorrSignal->GetBinContent(x, y));
+        fCorrExcessQuiet->SetBinContent(x, y, fCorrExcess->GetBinContent(x, y));
+      }
+    }
+    const std::string suffix = left.empty() ? " (no strip left out)" : " (strips left out: " + left + ")";
+    fCorrSignalQuiet->SetTitle(("SC and MRPC pairs, signal window" + suffix + ";SC counter (SC1, then SC2);MRPC strip (plate * 8 + strip)").c_str());
+    fCorrExcessQuiet->SetTitle(("SC and MRPC pairs: signal window minus scaled sidebands" + suffix + ";SC counter (SC1, then SC2);MRPC strip (plate * 8 + strip)").c_str());
   }
 
   fDead.clear();
