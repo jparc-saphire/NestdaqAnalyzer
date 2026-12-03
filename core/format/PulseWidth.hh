@@ -2,7 +2,6 @@
 #pragma once
 
 #include <algorithm>
-#include <array>
 #include <vector>
 
 #include "format/WordStream.hh"
@@ -26,16 +25,13 @@ inline std::vector<LeadingPulse> ReconstructPulseWidths(const HeartbeatFrameView
   };
   std::vector<Edge> edges;
   std::size_t wordIndex = 0;
-  std::array<bool, 256> throttled{};
   stream.ForEach(hbf, [&](std::uint64_t word, WordRole role, std::size_t) {
     const auto index = wordIndex++;
     if (role != WordRole::kWord) return;
     const auto head = HeadOf(word);
     if (head == kLeading || head == kTrailing) {
       edges.push_back({DecodeTdc(word, kind), index});
-    } else if (head == kThrottlingT1Start || head == kThrottlingT1End ||
-               head == kThrottlingT2Start || head == kThrottlingT2End) {
-      throttled[DecodeTdc(word, kind).channel] = true;
+
     }
   });
   std::stable_sort(edges.begin(), edges.end(), [](const Edge& a, const Edge& b) {
@@ -54,7 +50,7 @@ inline std::vector<LeadingPulse> ReconstructPulseWidths(const HeartbeatFrameView
       pending = true;
     } else if (pending) {
       auto& pulse = pulses.back();
-      if (!throttled[channel] && edge.tdc > pulse.start) pulse.width = edge.tdc - pulse.start;
+      if (edge.tdc > pulse.start) pulse.width = edge.tdc - pulse.start;
       pending = false;
     }
   }

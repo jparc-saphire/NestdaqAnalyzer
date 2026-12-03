@@ -71,7 +71,7 @@ void TestPulseWidths() {
   CHECK_EQ(pulses[2].width, 0u);
   CHECK_EQ(pulses[3].width, 0u);
   CHECK_EQ(pulses[4].width, 8999900u);
-  CHECK_EQ(pulses[5].width, 0u);
+  CHECK_EQ(pulses[5].width, 50u);
   words = {ndatest::Trailing(1, 210)};
   CHECK(ReconstructPulseWidths({words.data(), words.size()}, TdcKind::kHighResolution, stream).empty());
   words = {0x342800000ce9288cULL, 0x2c2800000ce93439ULL};

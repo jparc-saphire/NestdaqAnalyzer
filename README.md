@@ -203,8 +203,9 @@ ToT is reconstructed for all channels as `t(next 0x0D) - t(0x0B)`: a leading
 pairing does not rename the protocol edge types or establish their physical polarity.
 Edges are sorted by timestamp within each heartbeat frame. A repeated `0x0B` replaces
 the pending start, and each `0x0D` closes at most one interval. No pairing crosses a
-heartbeat frame boundary. Zero widths and channels with a throttling marker in that
-heartbeat frame do not enter reconstructed ToT plots. There is no upper width cut;
+heartbeat frame boundary. Zero widths do not enter reconstructed ToT plots. Throttling markers do not veto
+channels or heartbeat frames and do not interrupt pairing. Recorded edges are paired
+regardless of these markers; missing edges can therefore produce accidental widths. There is no upper width cut;
 large widths can enter overflow and can include accidental matches after lost edges.
 Nonzero delimiter flags alone do not suppress pairing.
 
