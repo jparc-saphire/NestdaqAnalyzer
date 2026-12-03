@@ -847,7 +847,7 @@ void TestChannelSummarySegments() {
     config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
   }
   LeadingSetup s(config);
-  s.Feed(1, {Frame(kFem, ::SubTimeFrame::TDC64H, 1, {Hit(9, 900, 600), Hit(8, 800, 10), Hit(6, 1000)}),
+  s.Feed(1, {Frame(kFem, ::SubTimeFrame::TDC64H, 1, {ndatest::Leading(9, 0, 900 * 1024), ndatest::Trailing(9, 12900 * 1024), Hit(8, 800, 10), Hit(6, 1000)}),
              Frame(kReceiver, ::SubTimeFrame::TDC64H, 1, {Hit(10, 900, 15)})});
   TMemFile file("segment_summaries.root", "RECREATE");
   s.registry.Write(&file);

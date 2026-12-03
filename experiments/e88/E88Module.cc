@@ -219,7 +219,7 @@ void E88Module::Book(monitor::HistRegistry& r) {
     const auto& channel = fConfig.channels.channels[index];
     const std::string name = ChannelName(channel.channel);
     const std::string folder = "Channels/" + modules::FemLabel(channel.femId) + "/tot_channels";
-    auto* hist = r.Book1D(folder, name, name + " " + channel.name + ";ToT [ns];pulses", 250, -10, 500);
+    auto* hist = r.Book1D(folder, name, name + " " + channel.name + ";ToT [ns];pulses", 10000, -10000, 10000);
     hist->SetStats(false);
     fChannelTot[index] = hist;
     totHistograms.emplace_back(index, hist);
