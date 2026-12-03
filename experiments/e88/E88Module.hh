@@ -90,6 +90,7 @@ class E88Module : public monitor::Module {
   const TH1D* MrpcMinusSc() const { return fMrpcMinusSc; }
   const TH1D* ScMrpcTf() const { return fScMrpcTf; }
   const TH1D* T1Leading(std::uint32_t fem, int channel) const;
+  const TH2D* TotVsT1Leading(std::uint32_t fem, int channel) const;
   // Histogram folder of a plane below E88/ (for example SC1, AC/SUM_QTC); see DisplayFolder in E88Module.cc.
   static std::string DisplayFolder(const Plane& plane);
   // Range [ns] of the time relative to the nearest SC mean time that the plane's histograms show (dt_sc_meantime).
@@ -126,9 +127,10 @@ class E88Module : public monitor::Module {
   struct LeadingChannel {
     std::size_t mapIndex = 0;
     TH1D* hist = nullptr;
-    std::vector<double> pendingHits;
+    TH2D* totVsTime = nullptr;
+    std::vector<Hit> pendingHits;
     std::vector<double> pendingT1;
-    std::vector<double> currentHits;
+    std::vector<Hit> currentHits;
     std::int64_t lastFrame = 0;
     bool canCarry = false;
   };

@@ -72,8 +72,10 @@ bool T1LeadingOptions::Validate(std::string& error) const {
 std::string T1LeadingOptions::Text() const {
   std::ostringstream os;
   os << std::setprecision(17)
-     << "quantity T1 minus channel leading time in ns\n"
+     << "quantity T1 - leading time in ns\n"
      << "selection all combinations with min inclusive and max exclusive\n"
+     << "tot_vs_time positive decoded ToT only in ns\n"
+     << "tot_axis_ns 0 500 250\n"
      << "sc_range_ns " << scMinNs << " " << scMaxNs << "\n"
      << "mrpc_range_ns " << mrpcMinNs << " " << mrpcMaxNs << "\n"
      << "bin_ns " << binNs << "\n"
@@ -153,10 +155,15 @@ void E88Module::Book(monitor::HistRegistry& r) {
     const double lo = sc ? options.scMinNs : options.mrpcMinNs;
     const double hi = sc ? options.scMaxNs : options.mrpcMaxNs;
     const std::string name = "ch" + std::string(channel.channel < 10 ? "0" : "") + std::to_string(channel.channel);
-    const std::string folder = "Channels/" + modules::FemLabel(channel.femId) + "/t1_minus_leading";
+    const std::string folder = "Channels/" + modules::FemLabel(channel.femId);
     const std::string title = DisplayFolder(plane) + " " + channel.name + " all T1 and leading combinations;"
-                              "T1 minus channel leading time [ns];combinations";
-    state.hist = r.Book1D(folder, name, title, static_cast<int>(std::lround((hi - lo) / options.binNs)), lo, hi);
+                              "T1 - leading time [ns];combinations";
+    const int bins = static_cast<int>(std::lround((hi - lo) / options.binNs));
+    state.hist = r.Book1D(folder + "/t1_minus_leading", name, title, bins, lo, hi);
+    const std::string totTitle = DisplayFolder(plane) + " " + channel.name + " ToT vs T1 - leading time;"
+                                 "T1 - leading time [ns];ToT [ns];combinations";
+    state.totVsTime = r.Book2D(folder + "/tot_vs_t1_minus_leading", name, totTitle, bins, lo, hi, 250, 0, 500);
+    state.totVsTime->SetOption("COLZ");
   }
   const auto& planes = fConfig.detectors.planes;
   for (std::size_t i = 0; i < planes.size(); ++i) {
@@ -545,6 +552,14 @@ const TH1D* E88Module::T1Leading(std::uint32_t fem, int channel) const {
   return nullptr;
 }
 
+const TH2D* E88Module::TotVsT1Leading(std::uint32_t fem, int channel) const {
+  for (const auto& state : fLeadingChannels) {
+    const auto& mapped = fConfig.channels.channels[state.mapIndex];
+    if (mapped.femId == fem && mapped.channel == channel) return state.totVsTime;
+  }
+  return nullptr;
+}
+
 void E88Module::ClearT1Leading() {
   fLeadingT1.clear();
   for (auto& state : fLeadingChannels) {
@@ -566,18 +581,21 @@ void E88Module::FillT1Leading(const format::TimeFrameView& tf, const monitor::Fr
     const auto& plane = fPlanes[channel.plane];
     state.currentHits.clear();
     for (const auto& hit : plane.hits[channel.segment * plane.sideCount + channel.side])
-      state.currentHits.push_back(fTfStartNs + hit.t);
-    std::sort(state.currentHits.begin(), state.currentHits.end());
+      state.currentHits.push_back(Hit{fTfStartNs + hit.t, hit.tot});
+    std::sort(state.currentHits.begin(), state.currentHits.end(), [](const Hit& a, const Hit& b) { return a.t < b.t; });
     const double lo = state.hist->GetXaxis()->GetXmin();
     const double hi = state.hist->GetXaxis()->GetXmax();
-    auto fill = [&](const std::vector<double>& triggers, const std::vector<double>& hits) {
+    auto fill = [&](const std::vector<double>& triggers, const std::vector<Hit>& hits) {
       auto first = hits.begin();
       for (double t1 : triggers) {
-        while (first != hits.end() && t1 - *first >= hi) ++first;
+        while (first != hits.end() && t1 - first->t >= hi) ++first;
         for (auto hit = first; hit != hits.end(); ++hit) {
-          const double dt = t1 - *hit;
+          const double dt = t1 - hit->t;
           if (dt < lo) break;
-          if (dt < hi) state.hist->Fill(dt);
+          if (dt < hi) {
+            state.hist->Fill(dt);
+            if (hit->tot > 0) state.totVsTime->Fill(dt, hit->tot);
+          }
         }
       }
     };
@@ -598,7 +616,8 @@ void E88Module::FillT1Leading(const format::TimeFrameView& tf, const monitor::Fr
       state.lastFrame = triggerFrames.last;
       // Keep copies of the final heartbeat tail and never pointers into the input buffer
       const double before = static_cast<double>(state.lastFrame + 1) * kFrameNs - std::max(std::fabs(lo), std::fabs(hi));
-      state.pendingHits.assign(std::lower_bound(state.currentHits.begin(), state.currentHits.end(), before),
+      state.pendingHits.assign(std::lower_bound(state.currentHits.begin(), state.currentHits.end(), before,
+                                                [](const Hit& hit, double time) { return hit.t < time; }),
                                state.currentHits.end());
       state.pendingT1.assign(std::lower_bound(fLeadingT1.begin(), fLeadingT1.end(), before), fLeadingT1.end());
     }

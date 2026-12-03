@@ -154,6 +154,15 @@ Every combination in the configured range is counted once, including hits withou
 opposite side coincidence. Positive values mean the detector hit arrived before T1. Counts are combinations,
 not events. The channel named `T1` in the channel map supplies the reference; a missing T1 mapping produces a warning.
 
+The matching two dimensional distributions are `Channels/<IP>/tot_vs_t1_minus_leading/chNN`.
+The horizontal axis is `T1 - leading time [ns]` in both distributions. The vertical axis of the two dimensional
+distribution is `ToT [ns]`, with 250 bins from 0 to 500 ns, matching the detector ToT plots. It uses the same
+T1 and hit combinations but requires a positive ToT decoded from the leading word. Hits without ToT remain
+in the one dimensional distribution only. ToT values at or above 500 ns go into overflow. There is no additional
+ToT window or opposite side coincidence cut. Both folders list channels in ascending channel number order.
+The time axes share the options below. At the defaults each two dimensional histogram uses about 4 MB for bin
+contents, scaling with the number of mapped SC and MRPC channels and the number of time bins.
+
 Both `nda-replay` and `nda-online-monitor` accept:
 
 | Option | Default | Meaning |

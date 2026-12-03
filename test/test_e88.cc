@@ -20,6 +20,7 @@
 #include "monitor/HistRegistry.hh"
 
 #include <TH1D.h>
+#include <TH2D.h>
 #include "util/Sha256.hh"
 
 using namespace nda;
@@ -421,17 +422,39 @@ struct LeadingSetup {
 };
 
 double At(const TH1D* h, double t) { return h->GetBinContent(h->GetXaxis()->FindFixBin(t)); }
+double At(const TH2D* h, double t, double tot) {
+  return h->GetBinContent(h->GetXaxis()->FindFixBin(t), h->GetYaxis()->FindFixBin(tot));
+}
 
 void TestT1LeadingCombinations() {
   auto config = LeadingConfig();
   config.t1Leading = {-200, 200, -100, 100, 1};
   LeadingSetup s(config);
-  s.FeedHits(100, {Hit(6, 1100), Hit(0, 1150), Hit(0, 950, 0), Hit(6, 1000), Hit(0, 1010),
+  s.FeedHits(100, {Hit(6, 1100), Hit(0, 1150, 10), Hit(0, 950, 0), Hit(6, 1000), Hit(0, 1010, 30),
                    ndatest::Trailing(1, 1000 * 1024), Hit(4, 1200, 0), Hit(5, 990), Hit(8, 1000)});
   const auto* sc = s.module->T1Leading(kFem, 0);
   CHECK(sc != nullptr);
   CHECK_EQ(sc->GetEntries(), 6.0);
   for (double dt : {50., -10., -150., 150., 90., -50.}) CHECK_EQ(At(sc, dt), 1.0);
+  const auto* tot = s.module->TotVsT1Leading(kFem, 0);
+  CHECK(tot != nullptr);
+  CHECK_EQ(tot->GetEntries(), 4.0);
+  CHECK_EQ(At(tot, -50, 10), 1.0);
+  CHECK_EQ(At(tot, -150, 10), 1.0);
+  CHECK_EQ(At(tot, 90, 30), 1.0);
+  CHECK_EQ(At(tot, -10, 30), 1.0);
+  CHECK_EQ(At(tot, 50, 0), 0.0);
+  CHECK_EQ(At(tot, 150, 0), 0.0);
+  CHECK_EQ(std::string(sc->GetXaxis()->GetTitle()), std::string("T1 - leading time [ns]"));
+  CHECK_EQ(std::string(tot->GetXaxis()->GetTitle()), std::string("T1 - leading time [ns]"));
+  CHECK_EQ(std::string(tot->GetYaxis()->GetTitle()), std::string("ToT [ns]"));
+  CHECK_EQ(tot->GetNbinsX(), sc->GetNbinsX());
+  CHECK_EQ(tot->GetNbinsY(), 250);
+  CHECK_EQ(s.module->TotVsT1Leading(kFem, 1)->GetEntries(), 0.0);
+  CHECK_EQ(s.module->TotVsT1Leading(kFem, 4)->GetEntries(), 0.0);
+  CHECK_EQ(s.module->TotVsT1Leading(kFem, 5)->GetEntries(), 1.0);
+  CHECK(s.module->TotVsT1Leading(kFem, 6) == nullptr);
+  CHECK(s.module->TotVsT1Leading(kFem, 8) == nullptr);
   CHECK_EQ(s.module->T1Leading(kFem, 1)->GetEntries(), 0.0);
   CHECK_EQ(s.module->T1Leading(kFem, 4)->GetEntries(), 1.0);
   CHECK_EQ(At(s.module->T1Leading(kFem, 4), -100), 1.0);
@@ -442,31 +465,48 @@ void TestT1LeadingCombinations() {
   CHECK_EQ(s.module->Pairs(1), std::uint64_t{0});
   s.engine.Reset();
   CHECK_EQ(sc->GetEntries(), 0.0);
+  CHECK_EQ(tot->GetEntries(), 0.0);
   s.FeedHits(101, {Hit(6, 1000), Hit(0, 800), Hit(0, 1200)});
   CHECK_EQ(sc->GetEntries(), 1.0);
   CHECK_EQ(At(sc, -200), 1.0);
+  CHECK_EQ(tot->GetEntries(), 1.0);
+  CHECK_EQ(At(tot, -200, 20), 1.0);
   CHECK_EQ(sc->GetBinContent(sc->GetNbinsX() + 1), 0.0);
   TMemFile file("leading.root", "RECREATE");
   s.registry.Write(&file);
   auto* saved = file.Get<TH1D>("Channels/192.0.2.16/t1_minus_leading/ch00");
   CHECK(saved != nullptr);
   if (saved) CHECK_EQ(saved->GetEntries(), 1.0);
+  auto* savedTot = file.Get<TH2D>("Channels/192.0.2.16/tot_vs_t1_minus_leading/ch00");
+  CHECK(savedTot != nullptr);
+  if (savedTot) {
+    CHECK_EQ(savedTot->GetEntries(), 1.0);
+    CHECK_EQ(At(savedTot, -200, 20), 1.0);
+  }
 }
 
 void TestT1LeadingBoundaries() {
   LeadingSetup s;
   const auto* h = s.module->T1Leading(kFem, 0);
-  s.FeedHits(0xFFFFFF, {Hit(0, 524278), Hit(6, 524283)});
-  s.FeedHits(0, {Hit(0, 20), Hit(6, 30)});
+  const auto* tot = s.module->TotVsT1Leading(kFem, 0);
+  s.FeedHits(0xFFFFFF, {Hit(0, 524278, 10), Hit(6, 524283)});
+  s.FeedHits(0, {Hit(0, 20, 30), Hit(6, 30)});
   CHECK_EQ(h->GetEntries(), 4.0);
   for (double dt : {5., 10., 40., -25.}) CHECK_EQ(At(h, dt), 1.0);
+  CHECK_EQ(tot->GetEntries(), 4.0);
+  CHECK_EQ(At(tot, 5, 10), 1.0);
+  CHECK_EQ(At(tot, 40, 10), 1.0);
+  CHECK_EQ(At(tot, 10, 30), 1.0);
+  CHECK_EQ(At(tot, -25, 30), 1.0);
   s.FeedHits(1, {});
   CHECK_EQ(h->GetEntries(), 4.0);
+  CHECK_EQ(tot->GetEntries(), 4.0);
   s.engine.Reset();
   s.FeedHits(10, {Hit(0, 524278)});
   s.engine.Reset();
   s.FeedHits(11, {Hit(6, 20)});
   CHECK_EQ(h->GetEntries(), 0.0);
+  CHECK_EQ(tot->GetEntries(), 0.0);
   s.engine.BeginRun(monitor::RunInfo{2});
   auto multi = Frame(kFem, ::SubTimeFrame::TDC64H, 100, {});
   multi.frames.push_back(Frame(kFem, ::SubTimeFrame::TDC64H, 101, {Hit(0, 524278)}).frames.front());
@@ -474,21 +514,25 @@ void TestT1LeadingBoundaries() {
   s.FeedHits(102, {Hit(6, 20)});
   CHECK_EQ(h->GetEntries(), 1.0);
   CHECK_EQ(At(h, 30), 1.0);
+  CHECK_EQ(At(tot, 30, 20), 1.0);
   s.engine.Reset();
   s.Feed(200, {Frame(kFem, ::SubTimeFrame::TDC64H, 200, {Hit(0, 524278)})}, ::TimeFrame::TF_INCOMPLETE);
   s.FeedHits(201, {Hit(6, 20)});
   CHECK_EQ(h->GetEntries(), 0.0);
+  CHECK_EQ(tot->GetEntries(), 0.0);
   s.engine.Reset();
   s.FeedHits(300, {Hit(0, 524278)});
   const std::uint64_t malformed = 0;
   CHECK(!s.engine.Process(reinterpret_cast<const std::uint8_t*>(&malformed), sizeof(malformed)));
   s.FeedHits(301, {Hit(6, 20)});
   CHECK_EQ(h->GetEntries(), 0.0);
+  CHECK_EQ(tot->GetEntries(), 0.0);
   LeadingSetup sampled(LeadingConfig(), 2);
   sampled.FeedHits(400, {Hit(0, 524278)});
   sampled.FeedHits(401, {});
   sampled.FeedHits(402, {Hit(6, 20)});
   CHECK_EQ(sampled.module->T1Leading(kFem, 0)->GetEntries(), 0.0);
+  CHECK_EQ(sampled.module->TotVsT1Leading(kFem, 0)->GetEntries(), 0.0);
 }
 
 void TestT1LeadingBoardsAndPlanes() {
@@ -507,24 +551,29 @@ void TestT1LeadingBoardsAndPlanes() {
                Frame(kReceiver, ::SubTimeFrame::TDC64H, 11, {})});
   CHECK_EQ(At(s.module->T1Leading(kFem, 0), 30), 1.0);
   CHECK_EQ(At(s.module->T1Leading(kReceiver, 0), 40), 1.0);
+  CHECK_EQ(At(s.module->TotVsT1Leading(kFem, 0), 30, 20), 1.0);
+  CHECK_EQ(At(s.module->TotVsT1Leading(kReceiver, 0), 40, 20), 1.0);
   CHECK_EQ(s.module->T1Leading(kReceiver, 1)->GetEntries(), 0.0);
   s.engine.Reset();
   s.Feed(20, {Frame(kReceiver, ::SubTimeFrame::TDC64H, 20, {Hit(0, 524278)})});
   s.Feed(21, {Frame(kFem, ::SubTimeFrame::TDC64H, 21, {Hit(6, 20)}),
                Frame(kReceiver, ::SubTimeFrame::TDC64H, 21, {})});
   CHECK_EQ(s.module->T1Leading(kReceiver, 0)->GetEntries(), 0.0);
+  CHECK_EQ(s.module->TotVsT1Leading(kReceiver, 0)->GetEntries(), 0.0);
 }
 
 void TestT1LeadingAgainstAllPairs() {
   LeadingSetup s;
-  std::vector<double> triggers, hits;
+  std::vector<double> triggers;
+  std::vector<std::pair<double, double>> hits;
   std::mt19937 random(105);
   for (std::uint32_t frame = 0; frame < 12; ++frame) {
     std::vector<std::uint64_t> words;
     for (int i = 0; i < 30; ++i) {
       const double t = (i % 2 ? 523300 : 0) + random() % 900;
-      words.push_back(Hit(0, t, 0));
-      hits.push_back(frame * 524288.0 + t);
+      const double tot = i % 3 == 0 ? 0 : (i % 3 == 1 ? 15 : 25);
+      words.push_back(Hit(0, t, tot));
+      hits.emplace_back(frame * 524288.0 + t, tot);
       const double t1 = (i % 2 ? 523300 : 0) + random() % 900;
       words.push_back(Hit(6, t1));
       triggers.push_back(frame * 524288.0 + t1);
@@ -532,14 +581,22 @@ void TestT1LeadingAgainstAllPairs() {
     s.FeedHits(frame, words);
   }
   TH1D expected("expected", "", 2000, -1000, 1000);
-  for (double t1 : triggers) for (double hit : hits) {
-    const double dt = t1 - hit;
-    if (dt >= -1000 && dt < 1000) expected.Fill(dt);
+  TH2D expectedTot("expected_tot", "", 2000, -1000, 1000, 250, 0, 500);
+  for (double t1 : triggers) for (const auto& hit : hits) {
+    const double dt = t1 - hit.first;
+    if (dt >= -1000 && dt < 1000) {
+      expected.Fill(dt);
+      if (hit.second > 0) expectedTot.Fill(dt, hit.second);
+    }
   }
   const auto* actual = s.module->T1Leading(kFem, 0);
   CHECK_EQ(actual->GetEntries(), expected.GetEntries());
   for (int bin = 0; bin <= expected.GetNbinsX() + 1; ++bin)
     CHECK_EQ(actual->GetBinContent(bin), expected.GetBinContent(bin));
+  const auto* actualTot = s.module->TotVsT1Leading(kFem, 0);
+  CHECK_EQ(actualTot->GetEntries(), expectedTot.GetEntries());
+  for (int bin = 0; bin < expectedTot.GetNcells(); ++bin)
+    CHECK_EQ(actualTot->GetBinContent(bin), expectedTot.GetBinContent(bin));
 }
 
 void TestT1LeadingOptions() {
