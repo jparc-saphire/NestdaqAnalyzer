@@ -1,5 +1,6 @@
 // Unit tests of the monitor engine and the generic modules.
 #include <TROOT.h>
+#include <TH1D.h>
 #include <TH2D.h>
 
 #include <memory>
@@ -33,8 +34,9 @@ struct Setup {
   monitor::Engine engine;
   modules::DaqHealthModule* daq = nullptr;
   modules::ChannelModule* channels = nullptr;
-  explicit Setup(std::uint32_t sample = 1, std::vector<std::uint32_t> expected = {})
-      : engine(registry, monitor::Engine::Options{sample}) {
+  explicit Setup(std::uint32_t sample = 1, std::vector<std::uint32_t> expected = {},
+                 std::vector<std::uint8_t> recordTypes = {})
+      : engine(registry, monitor::Engine::Options{sample, recordTypes}) {
     modules::DaqHealthModule::Options o;
     o.expectedFems = expected;
     auto d = std::make_unique<modules::DaqHealthModule>(o);
@@ -122,6 +124,46 @@ void TestReconstructedTot() {
   CHECK_EQ(a.tot->GetEntries(), 1.0);
 }
 
+void TestThrottlingKinds() {
+  Setup s(1, {}, {0x2b});
+  const std::uint8_t heads[] = {format::kThrottlingT1Start, format::kThrottlingT1End,
+                               format::kThrottlingT2Start, format::kThrottlingT2End};
+  const char* labels[] = {"throttling T1 start", "throttling T1 end",
+                          "throttling T2 start", "throttling T2 end"};
+  std::vector<std::uint64_t> words = {
+      ndatest::Leading(5, 0, 100), ndatest::Trailing(5, 200),
+      ndatest::Leading(6, 10, 100), ndatest::Trailing(6, 200)};
+  for (int i = 0; i < 4; ++i) {
+    for (int j = 0; j <= i; ++j) words.push_back((std::uint64_t{heads[i]} << 58) | (std::uint64_t{5} << 51));
+  }
+  words.push_back((std::uint64_t{0x2b} << 58) | (std::uint64_t{5} << 44));
+  for (auto head : heads) words.push_back((std::uint64_t{head} << 58) | (std::uint64_t{6} << 51));
+  s.Feed(ndatest::BuildTimeFrame(1, {Frame(kFemA, 1, words), Frame(kFemB, 1, {})}));
+  s.engine.Update();
+  const auto& a = s.channels->Fem(0);
+  CHECK_EQ(a.kinds->GetNbinsX(), 7);
+  CHECK_EQ(a.kinds->GetBinContent(1), 2.0);
+  CHECK_EQ(a.kinds->GetBinContent(2), 2.0);
+  CHECK_EQ(a.kinds->GetBinContent(3), 1.0);
+  for (int i = 0; i < 4; ++i) {
+    CHECK_EQ(a.kinds->GetBinContent(4 + i), double(i + 1));
+    CHECK_EQ(std::string(a.kinds->GetXaxis()->GetBinLabel(4 + i)), std::string(labels[i]));
+    CHECK_EQ(s.daq->Counters(0).words[modules::DaqHealthModule::kKindThrottlingT1Start + i],
+             std::uint64_t(i + 1));
+  }
+  CHECK_EQ(s.channels->Fem(1).kinds->GetEntries(), 0.0);
+  CHECK_EQ(a.time->GetEntries(), 2.0);
+  CHECK_EQ(a.hitPattern->GetBinContent(6), 1.0);
+  CHECK_EQ(a.frames, std::uint64_t{1});
+  CHECK_EQ(a.tot->GetEntries(), 1.0);
+  CHECK_EQ(a.tot->GetBinContent(a.tot->FindBin(6, 100 * format::TdcUnitNs(a.kind))), 1.0);
+  s.engine.Reset();
+  CHECK_EQ(a.kinds->GetEntries(), 0.0);
+  s.Feed(ndatest::BuildTimeFrame(2, {Frame(kFemA, 2, {std::uint64_t{heads[0]} << 58})}));
+  CHECK_EQ(a.kinds->GetBinContent(4), 1.0);
+  CHECK_EQ(a.kinds->GetEntries(), 1.0);
+}
+
 void TestFlagsAndExpected() {
   Setup s(1, {kFemA, kFemB});
   s.Feed(ndatest::BuildTimeFrame(1, {Frame(kFemA, 1, {}, 0x0200)}, 2, ::TimeFrame::TF_INCOMPLETE));
@@ -170,6 +212,7 @@ int main() {
   TestCountsAndContinuity();
   TestFlagsAndExpected();
   TestReconstructedTot();
+  TestThrottlingKinds();
   TestSamplingDoesNotCountGaps();
   TestMalformed();
   TestHotChannel();

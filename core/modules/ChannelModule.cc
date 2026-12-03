@@ -12,7 +12,15 @@
 namespace nda::modules {
 
 namespace {
-enum KindBin { kBinLeading = 1, kBinTrailing, kBinLeadingWithoutTot };
+enum KindBin {
+  kBinLeading = 1,
+  kBinTrailing,
+  kBinLeadingWithoutTot,
+  kBinThrottlingT1Start,
+  kBinThrottlingT1End,
+  kBinThrottlingT2Start,
+  kBinThrottlingT2End
+};
 
 std::string ChannelList(const std::vector<std::uint32_t>& channels) {
   std::ostringstream os;
@@ -64,10 +72,15 @@ ChannelModule::FemData& ChannelModule::Get(std::uint32_t femId, std::uint32_t fe
   d->time = fRegistry->Book2D(folder, "time_in_frame",
                               (label + " leading edge time in the heartbeat frame;channel;time [#mus]").c_str(), n, 0,
                               n, fOptions.timeBins, 0, frameUs);
-  d->kinds = fRegistry->Book1D(folder, "edge_kinds", (label + " TDC words;;words").c_str(), 3, 0.5, 3.5);
+  d->kinds = fRegistry->Book1D(folder, "edge_kinds", (label + " TDC words;;words").c_str(),
+                              kBinThrottlingT2End, 0.5, kBinThrottlingT2End + 0.5);
   d->kinds->GetXaxis()->SetBinLabel(kBinLeading, "leading");
   d->kinds->GetXaxis()->SetBinLabel(kBinTrailing, "trailing");
   d->kinds->GetXaxis()->SetBinLabel(kBinLeadingWithoutTot, "leading, ToT = 0");
+  d->kinds->GetXaxis()->SetBinLabel(kBinThrottlingT1Start, "throttling T1 start");
+  d->kinds->GetXaxis()->SetBinLabel(kBinThrottlingT1End, "throttling T1 end");
+  d->kinds->GetXaxis()->SetBinLabel(kBinThrottlingT2Start, "throttling T2 start");
+  d->kinds->GetXaxis()->SetBinLabel(kBinThrottlingT2End, "throttling T2 end");
   fData.push_back(std::move(d));
   return *fData.back();
 }
@@ -87,6 +100,13 @@ void ChannelModule::Process(const format::TimeFrameView& tf, const monitor::Fram
         if (head == format::kHeartbeat1) {
           ++d.frames;
           return;
+        }
+        switch (head) {
+          case format::kThrottlingT1Start: d.kinds->Fill(kBinThrottlingT1Start); return;
+          case format::kThrottlingT1End: d.kinds->Fill(kBinThrottlingT1End); return;
+          case format::kThrottlingT2Start: d.kinds->Fill(kBinThrottlingT2Start); return;
+          case format::kThrottlingT2End: d.kinds->Fill(kBinThrottlingT2End); return;
+          default: break;
         }
         if (head != format::kLeading && head != format::kTrailing) return;
         const auto hit = format::DecodeTdc(w, d.kind);

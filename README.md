@@ -242,6 +242,14 @@ ToT field for diagnostics. Generic `hit_pattern`, `rate`, `time_in_frame`, and
 `edge_kinds` retain their original raw edge definitions. The input file and raw decoder
 are unchanged. See [the edge storage note](docs/tdc-edge-storage.md).
 
+`Channels/<IP>/edge_kinds` also counts throttling marker words in four separate bins:
+T1 start (`0x19`), T1 end (`0x11`), T2 start (`0x1A`), and T2 end (`0x12`).
+Here T1 and T2 identify throttling types, not the T1 trigger channel. Counts are
+marker words per board, not throttled frames, durations, or lost hits. Multi-word
+record payloads are excluded. The original three bins remain in place; `leading,
+ToT = 0` is a subset of leading words with a zero encoded ToT field, not a count of
+failed ToT reconstruction. Throttling counts do not change the ToT veto above.
+
 The E88 module also books `Channels/<IP>/t1_minus_leading/chNN` for every mapped SC, MRPC, REFC and AC channel.
 These are one dimensional distributions of T1 leading time minus the individual channel leading time in ns.
 Every combination in the configured range is counted once, including hits without ToT and hits without an
