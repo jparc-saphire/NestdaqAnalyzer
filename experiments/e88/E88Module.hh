@@ -4,8 +4,8 @@
 // so it tells how much of the data that filter would keep. The B2TT records are also monitored on their
 // own (record types, flags, sequence, spills, resynchronisations) in the DAQ/B2TT folder.
 //
-// Times are computed within one time frame (frame number of each heartbeat frame relative to the
-// time frame id), so coincidences that straddle two time frames are not formed.
+// Detector coincidences are formed within one time frame
+// Per channel T1 leading distributions also join adjacent complete heartbeat ranges
 #pragma once
 
 #include <cstdint>
@@ -24,10 +24,21 @@ class TH2D;
 
 namespace nda::e88 {
 
+struct T1LeadingOptions {
+  double scMinNs = -1000;
+  double scMaxNs = 1000;
+  double mrpcMinNs = -1000;
+  double mrpcMaxNs = 1000;
+  double binNs = 1;
+  bool Validate(std::string& error) const;
+  std::string Text() const;
+};
+
 struct E88Config {
   DetectorDef detectors;
   ChannelMap channels;
   Settings settings;
+  T1LeadingOptions t1Leading;
   double tdcLsbNs = 1.0 / 1024;            // settings: tdc_lsb_ns (high-resolution TDC)
   int b2ttDataType = -1;                   // settings: b2tt_data_type (-1: no B2TT records)
   double scPairWindowNs = 50;              // settings: sc_pair_window
@@ -78,6 +89,7 @@ class E88Module : public monitor::Module {
   const TH1D* SideHits(int plane, int side) const { return fPlanes[plane].sideHits[side]; }
   const TH1D* MrpcMinusSc() const { return fMrpcMinusSc; }
   const TH1D* ScMrpcTf() const { return fScMrpcTf; }
+  const TH1D* T1Leading(std::uint32_t fem, int channel) const;
   // Histogram folder of a plane below E88/ (for example SC1, AC/SUM_QTC); see DisplayFolder in E88Module.cc.
   static std::string DisplayFolder(const Plane& plane);
   // Range [ns] of the time relative to the nearest SC mean time that the plane's histograms show (dt_sc_meantime).
@@ -111,7 +123,25 @@ class E88Module : public monitor::Module {
     bool matched = false;
   };
 
+  struct LeadingChannel {
+    std::size_t mapIndex = 0;
+    TH1D* hist = nullptr;
+    std::vector<double> pendingHits;
+    std::vector<double> pendingT1;
+    std::vector<double> currentHits;
+    std::int64_t lastFrame = 0;
+    bool canCarry = false;
+  };
+  struct LeadingFrames {
+    std::int64_t first = 0;
+    std::int64_t last = 0;
+    bool seen = false;
+    bool valid = true;
+  };
+
   void CollectFrame(const format::TimeFrameView& tf, const monitor::FrameContext& ctx);
+  void FillT1Leading(const format::TimeFrameView& tf, const monitor::FrameContext& ctx);
+  void ClearT1Leading();
   void HandleRecord(const std::uint64_t* words, std::size_t n, std::uint32_t tfFrame, double runSeconds);
   void AddT1(double t);
   void AddRecord(double t);
@@ -119,6 +149,9 @@ class E88Module : public monitor::Module {
 
   E88Config fConfig;
   std::vector<PlaneState> fPlanes;
+  std::vector<LeadingChannel> fLeadingChannels;
+  std::unordered_map<std::uint32_t, LeadingFrames> fLeadingFrames;
+  std::vector<double> fLeadingT1;
   int fT1 = -1;  // index of the channel named "T1" in the channel map
   std::vector<std::uint64_t> fChannelHits;  // per mapped channel
   std::unordered_map<std::uint32_t, std::uint64_t> fFemFrames;

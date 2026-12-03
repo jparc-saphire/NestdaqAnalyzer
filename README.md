@@ -148,6 +148,40 @@ type of its B2TT records itself).
 
 ### E88 monitor
 
+The E88 module also books `Channels/<IP>/t1_minus_leading/chNN` for every mapped SC and MRPC channel.
+These are one dimensional distributions of T1 leading time minus the individual channel leading time in ns.
+Every combination in the configured range is counted once, including hits without ToT and hits without an
+opposite side coincidence. Positive values mean the detector hit arrived before T1. Counts are combinations,
+not events. The channel named `T1` in the channel map supplies the reference; a missing T1 mapping produces a warning.
+
+Both `nda-replay` and `nda-online-monitor` accept:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--t1-sc-range MIN:MAX` | `-1000:1000` | SC time difference range in ns |
+| `--t1-mrpc-range MIN:MAX` | `-1000:1000` | MRPC time difference range in ns |
+| `--t1-bin-ns WIDTH` | `1` | Bin width in ns for both ranges |
+
+The lower bound is included and the upper bound is excluded. The bin width must divide both ranges into
+an integer number of bins, from 1 to 20000. Absolute range limits must be below one heartbeat frame,
+524288 ns. These are monitor options and do not change the shared parameter files or existing coincidence windows.
+The effective options are logged and saved in `e88_parameters` in the ROOT file and in the E88 JSON summary.
+
+Times include heartbeat frame offsets. Combinations can cross a time frame boundary when the T1 board and
+the detector board cover the same consecutive heartbeat range on both sides of that boundary. Only the final
+window of copied timestamps is retained. Sampling gaps, malformed inputs, missing or nonconsecutive heartbeat
+coverage, incomplete or timed out frames, run changes and global resets break that history. Combinations of
+available hits within the current time frame are still counted. Data dropped before reception cannot be recovered.
+Missing or mismatched board coverage therefore makes boundary counts incomplete. No buffer is retained after a run.
+
+Use the same input and `--max-frames` as your reference run when comparing results. For example:
+
+```bash
+build/bin/nda-replay --input <run file> --param <parameter index> --max-frames 5000 \
+  --t1-sc-range -1000:1000 --t1-mrpc-range -1000:1000 --t1-bin-ns 1 \
+  --http http:127.0.0.1:8091 --keep-alive --output <new output file>
+```
+
 ```bash
 build/bin/nda-replay --input run000123.dat --param <param dir>/index.txt --http http:<port>
 # while the cabling is not fixed (channel-map rows with '-' in fem_ip and ch)

@@ -1,10 +1,12 @@
 // Unit tests of the E88 parameters, the B2TT record decoding and the E88 monitor module.
 #include <TROOT.h>
+#include <TMemFile.h>
 
 #include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <memory>
+#include <random>
 #include <string>
 #include <unistd.h>
 
@@ -385,6 +387,192 @@ void TestScMrpc() {
   engine.EndRun();
 }
 
+e88::E88Config LeadingConfig() {
+  e88::ParamOptions options;
+  options.detectorDef = gDir + "/det.txt";
+  options.channelMap = gDir + "/map.txt";
+  options.settings = gDir + "/settings.txt";
+  e88::E88Config config;
+  e88::LoadReport report;
+  std::string error;
+  CHECK(e88::LoadConfig(options, 1, config, report, error));
+  return config;
+}
+
+struct LeadingSetup {
+  monitor::HistRegistry registry;
+  monitor::Engine engine;
+  e88::E88Module* module;
+  explicit LeadingSetup(e88::E88Config config = LeadingConfig(), unsigned sample = 1)
+      : engine(registry, monitor::Engine::Options{sample, {0x2b}}) {
+    auto m = std::make_unique<e88::E88Module>(std::move(config));
+    module = m.get();
+    engine.Add(std::move(m));
+    engine.Book();
+    engine.BeginRun(monitor::RunInfo{1});
+  }
+  void Feed(std::uint32_t id, const std::vector<ndatest::Stf>& frames, std::uint16_t flags = 0) {
+    const auto tf = ndatest::BuildTimeFrame(id, frames, 0xFFFFFFFF, flags);
+    CHECK(engine.Process(reinterpret_cast<const std::uint8_t*>(tf.data()), ndatest::Bytes(tf)));
+  }
+  void FeedHits(std::uint32_t id, std::vector<std::uint64_t> hits) {
+    Feed(id, {Frame(kFem, ::SubTimeFrame::TDC64H, id, std::move(hits))});
+  }
+};
+
+double At(const TH1D* h, double t) { return h->GetBinContent(h->GetXaxis()->FindFixBin(t)); }
+
+void TestT1LeadingCombinations() {
+  auto config = LeadingConfig();
+  config.t1Leading = {-200, 200, -100, 100, 1};
+  LeadingSetup s(config);
+  s.FeedHits(100, {Hit(6, 1100), Hit(0, 1150), Hit(0, 950, 0), Hit(6, 1000), Hit(0, 1010),
+                   ndatest::Trailing(1, 1000 * 1024), Hit(4, 1200, 0), Hit(5, 990), Hit(8, 1000)});
+  const auto* sc = s.module->T1Leading(kFem, 0);
+  CHECK(sc != nullptr);
+  CHECK_EQ(sc->GetEntries(), 6.0);
+  for (double dt : {50., -10., -150., 150., 90., -50.}) CHECK_EQ(At(sc, dt), 1.0);
+  CHECK_EQ(s.module->T1Leading(kFem, 1)->GetEntries(), 0.0);
+  CHECK_EQ(s.module->T1Leading(kFem, 4)->GetEntries(), 1.0);
+  CHECK_EQ(At(s.module->T1Leading(kFem, 4), -100), 1.0);
+  CHECK_EQ(s.module->T1Leading(kFem, 5)->GetEntries(), 1.0);
+  CHECK(s.module->T1Leading(kFem, 6) == nullptr);
+  CHECK(s.module->T1Leading(kFem, 8) == nullptr);
+  CHECK_EQ(s.module->Pairs(0), std::uint64_t{0});
+  CHECK_EQ(s.module->Pairs(1), std::uint64_t{0});
+  s.engine.Reset();
+  CHECK_EQ(sc->GetEntries(), 0.0);
+  s.FeedHits(101, {Hit(6, 1000), Hit(0, 800), Hit(0, 1200)});
+  CHECK_EQ(sc->GetEntries(), 1.0);
+  CHECK_EQ(At(sc, -200), 1.0);
+  CHECK_EQ(sc->GetBinContent(sc->GetNbinsX() + 1), 0.0);
+  TMemFile file("leading.root", "RECREATE");
+  s.registry.Write(&file);
+  auto* saved = file.Get<TH1D>("Channels/192.0.2.16/t1_minus_leading/ch00");
+  CHECK(saved != nullptr);
+  if (saved) CHECK_EQ(saved->GetEntries(), 1.0);
+}
+
+void TestT1LeadingBoundaries() {
+  LeadingSetup s;
+  const auto* h = s.module->T1Leading(kFem, 0);
+  s.FeedHits(0xFFFFFF, {Hit(0, 524278), Hit(6, 524283)});
+  s.FeedHits(0, {Hit(0, 20), Hit(6, 30)});
+  CHECK_EQ(h->GetEntries(), 4.0);
+  for (double dt : {5., 10., 40., -25.}) CHECK_EQ(At(h, dt), 1.0);
+  s.FeedHits(1, {});
+  CHECK_EQ(h->GetEntries(), 4.0);
+  s.engine.Reset();
+  s.FeedHits(10, {Hit(0, 524278)});
+  s.engine.Reset();
+  s.FeedHits(11, {Hit(6, 20)});
+  CHECK_EQ(h->GetEntries(), 0.0);
+  s.engine.BeginRun(monitor::RunInfo{2});
+  auto multi = Frame(kFem, ::SubTimeFrame::TDC64H, 100, {});
+  multi.frames.push_back(Frame(kFem, ::SubTimeFrame::TDC64H, 101, {Hit(0, 524278)}).frames.front());
+  s.Feed(100, {multi});
+  s.FeedHits(102, {Hit(6, 20)});
+  CHECK_EQ(h->GetEntries(), 1.0);
+  CHECK_EQ(At(h, 30), 1.0);
+  s.engine.Reset();
+  s.Feed(200, {Frame(kFem, ::SubTimeFrame::TDC64H, 200, {Hit(0, 524278)})}, ::TimeFrame::TF_INCOMPLETE);
+  s.FeedHits(201, {Hit(6, 20)});
+  CHECK_EQ(h->GetEntries(), 0.0);
+  s.engine.Reset();
+  s.FeedHits(300, {Hit(0, 524278)});
+  const std::uint64_t malformed = 0;
+  CHECK(!s.engine.Process(reinterpret_cast<const std::uint8_t*>(&malformed), sizeof(malformed)));
+  s.FeedHits(301, {Hit(6, 20)});
+  CHECK_EQ(h->GetEntries(), 0.0);
+  LeadingSetup sampled(LeadingConfig(), 2);
+  sampled.FeedHits(400, {Hit(0, 524278)});
+  sampled.FeedHits(401, {});
+  sampled.FeedHits(402, {Hit(6, 20)});
+  CHECK_EQ(sampled.module->T1Leading(kFem, 0)->GetEntries(), 0.0);
+}
+
+void TestT1LeadingBoardsAndPlanes() {
+  auto config = LeadingConfig();
+  config.detectors.planes.push_back(e88::Plane{"SC", 1, 0, 1, 2, "LT"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 0, 4, 0, 0, "SC2-U"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 1, 4, 0, 1, "SC2-D"});
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup s(config);
+  s.Feed(10, {Frame(kReceiver, ::SubTimeFrame::TDC64H, 10, {Hit(0, 524268)}),
+               Frame(kFem, ::SubTimeFrame::TDC64H, 10, {Hit(0, 524278)})});
+  s.Feed(11, {Frame(kFem, ::SubTimeFrame::TDC64H, 11, {Hit(6, 20)}),
+               Frame(kReceiver, ::SubTimeFrame::TDC64H, 11, {})});
+  CHECK_EQ(At(s.module->T1Leading(kFem, 0), 30), 1.0);
+  CHECK_EQ(At(s.module->T1Leading(kReceiver, 0), 40), 1.0);
+  CHECK_EQ(s.module->T1Leading(kReceiver, 1)->GetEntries(), 0.0);
+  s.engine.Reset();
+  s.Feed(20, {Frame(kReceiver, ::SubTimeFrame::TDC64H, 20, {Hit(0, 524278)})});
+  s.Feed(21, {Frame(kFem, ::SubTimeFrame::TDC64H, 21, {Hit(6, 20)}),
+               Frame(kReceiver, ::SubTimeFrame::TDC64H, 21, {})});
+  CHECK_EQ(s.module->T1Leading(kReceiver, 0)->GetEntries(), 0.0);
+}
+
+void TestT1LeadingAgainstAllPairs() {
+  LeadingSetup s;
+  std::vector<double> triggers, hits;
+  std::mt19937 random(105);
+  for (std::uint32_t frame = 0; frame < 12; ++frame) {
+    std::vector<std::uint64_t> words;
+    for (int i = 0; i < 30; ++i) {
+      const double t = (i % 2 ? 523300 : 0) + random() % 900;
+      words.push_back(Hit(0, t, 0));
+      hits.push_back(frame * 524288.0 + t);
+      const double t1 = (i % 2 ? 523300 : 0) + random() % 900;
+      words.push_back(Hit(6, t1));
+      triggers.push_back(frame * 524288.0 + t1);
+    }
+    s.FeedHits(frame, words);
+  }
+  TH1D expected("expected", "", 2000, -1000, 1000);
+  for (double t1 : triggers) for (double hit : hits) {
+    const double dt = t1 - hit;
+    if (dt >= -1000 && dt < 1000) expected.Fill(dt);
+  }
+  const auto* actual = s.module->T1Leading(kFem, 0);
+  CHECK_EQ(actual->GetEntries(), expected.GetEntries());
+  for (int bin = 0; bin <= expected.GetNbinsX() + 1; ++bin)
+    CHECK_EQ(actual->GetBinContent(bin), expected.GetBinContent(bin));
+}
+
+void TestT1LeadingOptions() {
+  e88::ParamOptions options;
+  e88::T1LeadingOptions parsed;
+  std::string error;
+  options.t1ScRange = "-100:400";
+  options.t1MrpcRange = "-200:600";
+  options.t1BinNs = "0.5";
+  CHECK(e88::ParseT1LeadingOptions(options, parsed, error));
+  CHECK_EQ(parsed.scMaxNs, 400.0);
+  CHECK_EQ(parsed.mrpcMinNs, -200.0);
+  CHECK_EQ(parsed.binNs, 0.5);
+  for (const char* text : {"0", "-1", "nan", "inf", "0.3", "1tail", "0.00001"}) {
+    options.t1BinNs = text;
+    CHECK(!e88::ParseT1LeadingOptions(options, parsed, error));
+  }
+  options.t1BinNs = "1";
+  for (const char* text : {"400:-100", "1:1", "nan:100", "-100:inf", "-100:524288", "-100:100:200", "-100"}) {
+    options.t1ScRange = text;
+    CHECK(!e88::ParseT1LeadingOptions(options, parsed, error));
+  }
+  auto config = LeadingConfig();
+  config.channels.channels[6].name = "other_trigger";
+  LeadingSetup missing(config);
+  missing.FeedHits(1, {Hit(6, 1000), Hit(0, 900)});
+  missing.engine.Update();
+  CHECK_EQ(missing.module->T1Leading(kFem, 0)->GetEntries(), 0.0);
+  bool warned = false;
+  for (const auto& warning : missing.engine.Warnings()) warned |= warning.text.find("channel named T1") != std::string::npos;
+  CHECK(warned);
+}
+
 }  // namespace
 
 int main() {
@@ -397,6 +585,11 @@ int main() {
   TestRecordDecoding();
   TestModule();
   TestScMrpc();
+  TestT1LeadingCombinations();
+  TestT1LeadingBoundaries();
+  TestT1LeadingBoardsAndPlanes();
+  TestT1LeadingAgainstAllPairs();
+  TestT1LeadingOptions();
   std::system(("rm -rf " + gDir).c_str());
   if (gFailures) {
     std::cerr << gFailures << " check(s) failed\n";
