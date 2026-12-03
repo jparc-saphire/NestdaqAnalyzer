@@ -174,9 +174,9 @@ of eight, named for example `SC1_U_seg00_07`. Pad positions follow segment numbe
 including blank positions for channels absent from that IP.
 
 Every mapped detector channel also has a one dimensional reconstructed ToT histogram
-at `Channels/<IP>/tot_channels/chNN`, with 10000 bins from -10000 to 10000 ns (2 ns per bin). A valid
+at `Channels/<IP>/tot_channels/chNN`, with 240 bins from -10 to 50 ns (0.25 ns per bin). A valid
 positive width is filled once per pulse, independently of T1 or SC coincidences;
-widths of 10000 ns or more enter overflow. This folder contains the same detector and
+widths of 50 ns or more enter overflow. This folder contains the same detector and
 side summaries, including MRPC0 through MRPC2, SC, AC, REFC and trigger planes.
 Individual histograms are listed in channel number order. All summaries share their
 individual histogram objects and support live updates, saving and resets.
