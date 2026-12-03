@@ -134,6 +134,12 @@ E88Module::E88Module(E88Config config) : fConfig(std::move(config)) {
       fLeadingFrames.emplace(channel.femId, LeadingFrames{});
     }
   }
+  std::sort(fLeadingChannels.begin(), fLeadingChannels.end(), [this](const LeadingChannel& a, const LeadingChannel& b) {
+    const auto& left = fConfig.channels.channels[a.mapIndex];
+    const auto& right = fConfig.channels.channels[b.mapIndex];
+    if (left.femId != right.femId) return left.femId < right.femId;
+    return left.channel < right.channel;
+  });
   if (fT1 >= 0) fLeadingFrames.emplace(fConfig.channels.channels[fT1].femId, LeadingFrames{});
   fChannelHits.assign(fConfig.channels.channels.size(), 0);
 }
