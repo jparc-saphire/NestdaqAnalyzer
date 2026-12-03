@@ -56,6 +56,52 @@ std::string List(const std::vector<std::string>& items, std::size_t max = 12) {
 // for every two-ended plane.
 std::string SideName(int nSides, int side) { return nSides == 1 ? "" : side == 0 ? "up" : "down"; }
 
+std::string ChannelName(int channel) {
+  return "ch" + std::string(channel < 10 ? "0" : "") + std::to_string(channel);
+}
+
+using ChannelHistograms = std::vector<std::pair<std::size_t, TH1*>>;
+
+void BookChannelCanvases(monitor::HistRegistry& registry, const E88Config& config,
+                         const std::string& leaf, const ChannelHistograms& channels) {
+  TVirtualPad::TContext context;
+  std::map<std::tuple<std::uint32_t, int, int, int>, std::array<TH1*, 8>> groups;
+  for (const auto& [index, hist] : channels) {
+    const auto& channel = config.channels.channels[index];
+    groups[{channel.femId, channel.plane, channel.segment / 8, channel.side}][channel.segment % 8] = hist;
+  }
+  for (const auto& [key, histograms] : groups) {
+    const auto [fem, planeIndex, block, side] = key;
+    const auto& plane = config.detectors.planes[planeIndex];
+    const bool mrpc = plane.detector == "MRPC" && plane.module == 0 && plane.layer == 0;
+    std::string name = mrpc ? "MRPC" + std::to_string(block) : E88Module::DisplayFolder(plane);
+    std::replace(name.begin(), name.end(), '/', '_');
+    if (plane.nSides == 2) name += side == 0 ? "_U" : "_D";
+    else if (plane.nSides > 2) name += "_side" + std::to_string(side);
+    if (!mrpc && plane.nSegments > 8) {
+      std::ostringstream range;
+      range << "_seg" << std::setfill('0') << std::setw(2) << block * 8 << "_"
+            << std::setw(2) << std::min(block * 8 + 7, plane.nSegments - 1);
+      name += range.str();
+    }
+    const std::string folder = "Channels/" + modules::FemLabel(fem) + "/" + leaf;
+    auto* canvas = registry.BookCanvas(folder, name, name);
+    canvas->Divide(4, 2);
+    for (int slot = 0; slot < 8; ++slot) {
+      auto* hist = histograms[slot];
+      if (!hist) continue;
+      auto* pad = canvas->cd(slot + 1);
+      hist->SetStats(false);
+      pad->SetLeftMargin(0.16);
+      pad->SetBottomMargin(0.14);
+      hist->GetYaxis()->SetTitleOffset(2.0);
+      hist->GetYaxis()->CenterTitle();
+      if (hist->GetDimension() == 2) pad->SetRightMargin(0.16);
+      hist->Draw(hist->GetDimension() == 2 ? "COLZ" : "HIST");
+    }
+  }
+}
+
 }  // namespace
 
 bool T1LeadingOptions::Validate(std::string& error) const {
@@ -161,6 +207,24 @@ E88Module::E88Module(E88Config config) : fConfig(std::move(config)) {
 }
 
 void E88Module::Book(monitor::HistRegistry& r) {
+  ChannelHistograms t1Histograms, totHistograms;
+  fChannelTot.assign(fConfig.channels.channels.size(), nullptr);
+  std::map<std::pair<std::uint32_t, int>, std::size_t> ordered;
+  for (std::size_t i = 0; i < fConfig.channels.channels.size(); ++i) {
+    const auto& channel = fConfig.channels.channels[i];
+    ordered[{channel.femId, channel.channel}] = i;
+  }
+  for (const auto& entry : ordered) {
+    const auto index = entry.second;
+    const auto& channel = fConfig.channels.channels[index];
+    const std::string name = ChannelName(channel.channel);
+    const std::string folder = "Channels/" + modules::FemLabel(channel.femId) + "/tot_channels";
+    auto* hist = r.Book1D(folder, name, name + " " + channel.name + ";ToT [ns];pulses", 250, -10, 500);
+    hist->SetStats(false);
+    fChannelTot[index] = hist;
+    totHistograms.emplace_back(index, hist);
+  }
+
   for (auto& state : fLeadingChannels) {
     const auto& channel = fConfig.channels.channels[state.mapIndex];
     const auto& plane = fConfig.detectors.planes[channel.plane];
@@ -168,17 +232,20 @@ void E88Module::Book(monitor::HistRegistry& r) {
     const bool sc = plane.detector == "SC";
     const double lo = sc ? options.scMinNs : options.mrpcMinNs;
     const double hi = sc ? options.scMaxNs : options.mrpcMaxNs;
-    const std::string name = "ch" + std::string(channel.channel < 10 ? "0" : "") + std::to_string(channel.channel);
+    const std::string name = ChannelName(channel.channel);
     const std::string folder = "Channels/" + modules::FemLabel(channel.femId);
-    const std::string title = DisplayFolder(plane) + " " + channel.name + " all T1 and leading combinations;"
+    const std::string title = name + " " + channel.name + ";"
                               "T1 - leading time [ns];combinations";
     const int bins = static_cast<int>(std::lround((hi - lo) / options.binNs));
     state.hist = r.Book1D(folder + "/t1_minus_leading", name, title, bins, lo, hi);
+    t1Histograms.emplace_back(state.mapIndex, state.hist);
     const std::string totTitle = DisplayFolder(plane) + " " + channel.name + " ToT vs T1 - leading time;"
                                  "T1 - leading time [ns];ToT [ns];combinations";
     state.totVsTime = r.Book2D(folder + "/tot_vs_t1_minus_leading", name, totTitle, bins, lo, hi, 250, -10, 500);
     state.totVsTime->SetOption("COLZ");
   }
+  BookChannelCanvases(r, fConfig, "t1_minus_leading", t1Histograms);
+  BookChannelCanvases(r, fConfig, "tot_channels", totHistograms);
   const auto& planes = fConfig.detectors.planes;
   for (std::size_t i = 0; i < planes.size(); ++i) {
     const auto& p = planes[i];
@@ -280,7 +347,7 @@ void E88Module::Book(monitor::HistRegistry& r) {
   for (auto& state : fMrpcScChannels) {
     const auto& channel = fConfig.channels.channels[state.mapIndex];
     const std::string folder = "Channels/" + modules::FemLabel(channel.femId);
-    const std::string name = "ch" + std::string(channel.channel < 10 ? "0" : "") + std::to_string(channel.channel);
+    const std::string name = ChannelName(channel.channel);
     const double lo = fMrpcMinusSc->GetXaxis()->GetXmin(), hi = fMrpcMinusSc->GetXaxis()->GetXmax();
     const int bins = fMrpcMinusSc->GetNbinsX();
     for (int sc = 0; sc < 2; ++sc) {
@@ -290,36 +357,21 @@ void E88Module::Book(monitor::HistRegistry& r) {
       state.time[sc] = r.Book1D(folder + "/" + path, name, name + " " + channel.name + " " + quantity + ";" +
                                quantity + " [ns];combinations", bins, lo, hi);
       state.time[sc]->SetStats(false);
-      state.totVsTime[sc] = r.Book2D(folder + "/tot_vs_" + path, name, channel.name + " ToT vs " + quantity + ";" +
+      state.totVsTime[sc] = r.Book2D(folder + "/tot_vs_" + path, name, name + " " + channel.name + ";" +
                                     quantity + " [ns];MRPC ToT [ns];combinations", bins, lo, hi, 250, -10, 500);
       state.totVsTime[sc]->SetOption("COLZ");
     }
   }
 
-  {
-    TVirtualPad::TContext context;
-    std::map<std::tuple<std::uint32_t, int, int, int>, std::array<TH1D*, 8>> groups;
+  for (int sc = 0; sc < 2; ++sc) {
+    ChannelHistograms times, correlations;
     for (const auto& state : fMrpcScChannels) {
-      const auto& channel = fConfig.channels.channels[state.mapIndex];
-      const auto& plane = fConfig.detectors.planes[channel.plane];
-      if (plane.module != 0 || plane.layer != 0 || channel.segment >= 24) continue;
-      const int plate = channel.segment / 8, strip = channel.segment % 8;
-      for (int sc = 0; sc < 2; ++sc)
-        groups[{channel.femId, sc, plate, channel.side}][strip] = state.time[sc];
+      times.emplace_back(state.mapIndex, state.time[sc]);
+      correlations.emplace_back(state.mapIndex, state.totVsTime[sc]);
     }
-    for (const auto& [key, histograms] : groups) {
-      const auto [fem, sc, plate, side] = key;
-      const std::string name = "MRPC" + std::to_string(plate) + (side == 0 ? "_U" : "_D");
-      const std::string folder = "Channels/" + modules::FemLabel(fem) +
-                                 "/leading_minus_sc" + std::to_string(sc + 1) + "_pair";
-      auto* canvas = r.BookCanvas(folder, name, name + " relative to SC" + std::to_string(sc + 1));
-      canvas->Divide(4, 2);
-      for (int strip = 0; strip < 8; ++strip) {
-        if (!histograms[strip]) continue;
-        canvas->cd(strip + 1);
-        histograms[strip]->Draw("HIST");
-      }
-    }
+    const std::string leaf = "leading_minus_sc" + std::to_string(sc + 1) + "_pair";
+    BookChannelCanvases(r, fConfig, leaf, times);
+    BookChannelCanvases(r, fConfig, "tot_vs_" + leaf, correlations);
   }
 
   // Selection of the SC coincidence filter: a time frame with an up/down pair in any SC segment.
@@ -597,7 +649,10 @@ void E88Module::CollectFrame(const format::TimeFrameView& tf, const monitor::Fra
           s.hits[mc->segment * s.sideCount + mc->side].push_back(Hit{t, tot});
           s.hitPattern->Fill(mc->segment, s.sideCount == 2 ? 1 - mc->side : 0);  // down (side 1) in the lower row
           s.sideHits[mc->side]->Fill(mc->segment);
-          if (width > 0) s.tot[mc->side]->Fill(mc->segment, tot);
+          if (width > 0) {
+            s.tot[mc->side]->Fill(mc->segment, tot);
+            fChannelTot[index]->Fill(tot);
+          }
           if (s.grid) s.grid->Fill(mc->segment % 3, mc->segment / 3);
           if (index == fT1) {
             fT1Times.push_back(t);

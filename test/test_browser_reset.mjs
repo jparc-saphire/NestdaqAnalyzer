@@ -48,3 +48,17 @@ hist.fArray[1] = 2;
 assert.equal(inPad(await painter.getOnlineItem(canvasItem)).fEntries, 2);
 assert.equal((await painter.getOnlineItem(histItem)).fEntries, 2);
 console.log('test_browser_reset: histogram and canvas checks passed');
+
+await painter.executeCommand('Control/ClearBrowserReset');
+histItem._kind = 'ROOT.TH2D';
+hist._typename = 'TH2D';
+hist.fArray = [0, 0, 0, 0, 4, 0, 0, 0, 0];
+hist.fEntries = 4;
+await painter.executeCommand('Control/ResetBrowser');
+hist.fArray[4] = 7;
+hist.fEntries = 7;
+const correlation = inPad(await painter.getOnlineItem(canvasItem));
+assert.equal(correlation.fArray[4], 3);
+assert.equal(correlation.fEntries, 3);
+assert.equal(hist.fArray[4], 7);
+console.log('test_browser_reset: two dimensional canvas checks passed');

@@ -712,6 +712,13 @@ void TestMrpcScLeading() {
   TMemFile file("mrpc_sc.root", "RECREATE");
   s.registry.Write(&file);
   CHECK(file.Get<TH1D>("Channels/192.0.2.16/leading_minus_sc1_pair/ch04") != nullptr);
+  auto* channelTot = file.Get<TH1D>("Channels/192.0.2.16/tot_channels/ch04");
+  CHECK(channelTot != nullptr);
+  if (channelTot) {
+    CHECK_EQ(channelTot->GetEntries(), 2.0);
+    CHECK_EQ(At(channelTot, 10), 1.0);
+    CHECK_EQ(At(channelTot, 30), 1.0);
+  }
   auto* saved = file.Get<TH2D>("Channels/192.0.2.16/tot_vs_leading_minus_sc2_pair/ch04");
   CHECK(saved != nullptr);
   if (saved) CHECK_EQ(At(saved, 120, 30), 1.0);
@@ -774,7 +781,7 @@ void TestMrpcScCanvases() {
   }
   LeadingSetup s(config);
   auto feed = [&](unsigned frame) {
-    s.Feed(frame, {Frame(kFem, ::SubTimeFrame::TDC64H, frame, {Hit(0, 990), Hit(1, 1010)}),
+    s.Feed(frame, {Frame(kFem, ::SubTimeFrame::TDC64H, frame, {Hit(0, 990), Hit(1, 1010), Hit(6, 1100)}),
                    Frame(boards[0], ::SubTimeFrame::TDC64H, frame, hits[0]),
                    Frame(boards[1], ::SubTimeFrame::TDC64H, frame, hits[1])});
     s.engine.Update();
@@ -783,9 +790,11 @@ void TestMrpcScCanvases() {
     TMemFile file("canvases.root", "RECREATE");
     s.registry.Write(&file);
     int count = 0;
-    for (int sc = 0; sc < 2; ++sc) for (int plate = 0; plate < 3; ++plate) for (int side = 0; side < 2; ++side) {
+    const std::vector<std::string> leaves = {"leading_minus_sc1_pair", "leading_minus_sc2_pair",
+        "t1_minus_leading", "tot_channels", "tot_vs_leading_minus_sc1_pair", "tot_vs_leading_minus_sc2_pair"};
+    for (const auto& leaf : leaves) for (int plate = 0; plate < 3; ++plate) for (int side = 0; side < 2; ++side) {
       const std::string folder = std::string("Channels/") + (plate == 2 ? "192.0.2.33" : "192.0.2.32") +
-                                 "/leading_minus_sc" + std::to_string(sc + 1) + "_pair/";
+                                 "/" + leaf + "/";
       const std::string name = "MRPC" + std::to_string(plate) + (side == 0 ? "_U" : "_D");
       auto* canvas = file.Get<TCanvas>((folder + name).c_str());
       CHECK(canvas != nullptr);
@@ -798,16 +807,26 @@ void TestMrpcScCanvases() {
         if (!pad) continue;
         const int ch = up[strip] + (plate == 1 ? 32 : 0) - side * 4;
         const std::string histName = "ch" + std::string(ch < 10 ? "0" : "") + std::to_string(ch);
-        auto* hist = dynamic_cast<TH1D*>(pad->GetPrimitive(histName.c_str()));
+        auto* hist = dynamic_cast<TH1*>(pad->GetPrimitive(histName.c_str()));
         CHECK(hist != nullptr);
         if (hist) {
-          CHECK_EQ(hist->GetEntries(), sc == 0 ? double(entries) : 0.0);
-          CHECK_EQ(At(hist, 50 + plate * 10 + strip), sc == 0 ? double(entries) : 0.0);
+          const double expected = leaf.find("sc2") == std::string::npos ? double(entries) : 0.0;
+          CHECK_EQ(hist->GetEntries(), expected);
+          const double t = 50 + plate * 10 + strip;
+          if (leaf.find("tot_vs_") == 0) {
+            auto* corr = dynamic_cast<TH2D*>(hist);
+            CHECK(corr != nullptr);
+            if (corr) CHECK_EQ(At(corr, t, 20), expected);
+          } else {
+            auto* one = dynamic_cast<TH1D*>(hist);
+            CHECK(one != nullptr);
+            if (one) CHECK_EQ(At(one, leaf == "tot_channels" ? 20 : leaf == "t1_minus_leading" ? 100 - t : t), expected);
+          }
         }
-        CHECK(file.Get<TH1D>((folder + histName).c_str()) != nullptr);
+        CHECK(file.Get<TH1>((folder + histName).c_str()) != nullptr);
       }
     }
-    CHECK_EQ(count, 12);
+    CHECK_EQ(count, 36);
   };
   feed(30);
   check(1);
@@ -815,6 +834,50 @@ void TestMrpcScCanvases() {
   check(2);
   s.engine.Reset();
   check(0);
+}
+
+void TestChannelSummarySegments() {
+  auto config = LeadingConfig();
+  config.detectors.planes[0].nSegments = 17;
+  config.channels.channels.push_back(e88::MappedChannel{kFem, 9, 0, 8, 0, "SC-8-U"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 10, 0, 16, 0, "SC-16-U"});
+  config.channels.byAddress.clear();
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup s(config);
+  s.Feed(1, {Frame(kFem, ::SubTimeFrame::TDC64H, 1, {Hit(9, 900, 600), Hit(8, 800, 10), Hit(6, 1000)}),
+             Frame(kReceiver, ::SubTimeFrame::TDC64H, 1, {Hit(10, 900, 15)})});
+  TMemFile file("segment_summaries.root", "RECREATE");
+  s.registry.Write(&file);
+  auto* tot = file.Get<TH1D>("Channels/192.0.2.16/tot_channels/ch09");
+  CHECK(tot != nullptr);
+  if (tot) {
+    CHECK_EQ(tot->GetEntries(), 1.0);
+    CHECK_EQ(tot->GetBinContent(tot->GetNbinsX() + 1), 1.0);
+  }
+  for (const auto& leaf : {"tot_channels", "t1_minus_leading"}) {
+    const std::string path = "Channels/192.0.2.16/" + std::string(leaf) + "/";
+    auto* canvas = file.Get<TCanvas>((path + "SC1_U_seg08_15").c_str());
+    CHECK(canvas != nullptr);
+    if (canvas) {
+      CHECK(canvas->GetPad(1)->GetPrimitive("ch09") != nullptr);
+      CHECK(canvas->GetPad(2)->GetPrimitive("ch09") == nullptr);
+    }
+    CHECK(file.Get<TCanvas>((path + "SC1_U_seg16_16").c_str()) == nullptr);
+    const std::string other = "Channels/192.0.2.10/" + std::string(leaf) + "/SC1_U_seg16_16";
+    auto* last = file.Get<TCanvas>(other.c_str());
+    CHECK(last != nullptr);
+    if (last) CHECK(last->GetPad(1)->GetPrimitive("ch10") != nullptr);
+  }
+  auto* ac = file.Get<TCanvas>("Channels/192.0.2.16/tot_channels/AC_SUM_seg00_07");
+  CHECK(ac != nullptr);
+  if (ac) {
+    auto* hist = dynamic_cast<TH1D*>(ac->GetPad(5)->GetPrimitive("ch08"));
+    CHECK(hist != nullptr);
+    if (hist) CHECK_EQ(At(hist, 10), 1.0);
+  }
 }
 
 void TestT1LeadingOptions() {
@@ -869,6 +932,7 @@ int main() {
   TestMrpcScLeading();
   TestMrpcScLeadingFrames();
   TestMrpcScCanvases();
+  TestChannelSummarySegments();
   std::system(("rm -rf " + gDir).c_str());
   if (gFailures) {
     std::cerr << gFailures << " check(s) failed\n";

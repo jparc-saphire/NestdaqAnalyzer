@@ -166,6 +166,21 @@ IP leaves an empty pad. With the current mapping, MRPC0 and MRPC1 are below 192.
 below 192.168.10.31. The canvases reference the individual histograms, update with the monitor, support
 both global and browser local resets, and are saved alongside the histograms in the ROOT file.
 
+The same MRPC overview layout is available in `t1_minus_leading` and
+`tot_vs_leading_minus_sc1_pair` / `tot_vs_leading_minus_sc2_pair`. Correlation pads
+use a color map. The `t1_minus_leading` folder also contains SC summaries by side.
+For non-MRPC planes with more than eight segments, summaries are split into blocks
+of eight, named for example `SC1_U_seg00_07`. Pad positions follow segment number,
+including blank positions for channels absent from that IP.
+
+Every mapped detector channel also has a one dimensional reconstructed ToT histogram
+at `Channels/<IP>/tot_channels/chNN`, with 250 bins from -10 to 500 ns. A valid
+positive width is filled once per pulse, independently of T1 or SC coincidences;
+widths of 500 ns or more enter overflow. This folder contains the same detector and
+side summaries, including MRPC0 through MRPC2, SC, AC, REFC and trigger planes.
+Individual histograms are listed in channel number order. All summaries share their
+individual histogram objects and support live updates, saving and resets.
+
 SC1 is detector SC, module 0, layer 0; SC2 is detector SC, module 1, layer 0. The existing SC pairing
 algorithm matches up and down hits within each segment using `sc_pair_window` and averages their times.
 Every resulting pair from every segment of the selected SC is a separate reference. Every MRPC leading hit

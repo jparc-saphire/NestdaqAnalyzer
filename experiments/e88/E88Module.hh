@@ -161,6 +161,7 @@ class E88Module : public monitor::Module {
 
   E88Config fConfig;
   std::vector<PlaneState> fPlanes;
+  std::vector<TH1D*> fChannelTot;
   std::vector<LeadingChannel> fLeadingChannels;
   std::vector<MrpcScChannel> fMrpcScChannels;
   std::unordered_map<std::uint32_t, LeadingFrames> fLeadingFrames;
