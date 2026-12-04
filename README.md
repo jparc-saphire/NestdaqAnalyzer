@@ -146,6 +146,25 @@ tools/analyzer-dev.py compare <dir-A>/run<NNNNNN>.root <dir-B>/run<NNNNNN>.root
 - A change of the analyzer is checked by analyzing a reference run with the analyzer in use and with your build and
   comparing the two: the histograms you did not mean to change must be the same.
 
+To monitor one selected run with the personal server defaults, use the shell
+wrapper from this clone:
+
+```bash
+bash tools/follow-run.sh 108 --check
+bash tools/follow-run.sh 108
+```
+
+It selects `run000108.dat`, reads from the beginning and follows appended data,
+keeps the web page available after EOF, and never switches to another run.
+Stop the existing monitor on port 8091 first, or choose another port with
+`NDA_PORT=8092 bash tools/follow-run.sh 108`. Each invocation creates a new result
+directory under `monitor-output`. Defaults are the executable in this clone,
+data in `/e88/w/eventdata`, and the parameter index
+`/e88/u/aswe11/e88param-main/2026nov/index.txt`. `NDA_EXE`, `NDA_DATA_DIR`,
+`NDA_PARAM_INDEX` and `NDA_OUTPUT_BASE` override those paths. Use `--help` for all
+options. The SC and MRPC display-range overrides affect the T1 leading spectra;
+they do not change either cluster matrix selection.
+
 ### Multi-word records
 
 Some boards put records of several 64-bit words into their stream: a header word with its own 6-bit type and a
@@ -316,6 +335,26 @@ Only the required time-window tails are retained. Gaps prevent cross-frame
 association; pending triggers are finalized with the available pairs at a gap or
 end of run. Reset and a new run discard pending associations. Existing correlation
 histograms retain their original selection and counting rules.
+
+`DAQ/analysis/sc_mrpc_cluster_100ns` and `sc_mrpc_cluster_100ns_canvas` use the same
+44 by 12 cluster axes without requiring T1. They reuse the two-ended SC and MRPC
+pairs and require `-50 <= t(MRPC pair) - t(SC pair) < 50` ns, a total width of
+100 ns. Each candidate pair is checked individually before any cluster grouping.
+The first valid combination opens a counting interval at its SC mean time. SC
+pairs in the next 100 ns share that interval, with its upper boundary excluded.
+Each SC-MRPC cluster cell is filled once in the interval. Additional hits do not
+extend the interval; the next valid SC time at or after its end opens a new one.
+An SC pair without an MRPC match does not open an interval. The color scale counts
+these intervals for each cell, not all hit pairs and not T1 triggers.
+
+Detector pairs can be associated across consecutive complete time frames with
+aligned SC and MRPC board coverage. The trigger board is not required for this
+association. A pending SC tail waits until its positive 50 ns search range is
+covered, and the interval mask survives frame boundaries. Gaps prevent association
+across missing data; pending SC pairs are finalized with available MRPC pairs at
+a gap or end of run. Reset and new runs clear the interval and pending pairs.
+As with the T1 matrix, the underlying two-ended pairs are formed within each time
+frame. There is no acceptance mask, ToT cut or noisy-strip removal on this matrix.
 
 The E88 module also books `Channels/<IP>/t1_minus_leading/chNN` for every mapped SC, MRPC, REFC and AC channel.
 These are one dimensional distributions of T1 leading time minus the individual channel leading time in ns.

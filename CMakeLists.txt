@@ -168,6 +168,8 @@ if(NDA_BUILD_TESTS)
   if(Python3_FOUND)
     add_test(NAME analyzer_dev COMMAND ${Python3_EXECUTABLE} -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tools"
              -p "test_analyzer_dev.py")
+    add_test(NAME follow_run COMMAND ${Python3_EXECUTABLE} -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tools"
+             -p "test_follow_run.py")
   endif()
   set_target_properties(test_format test_modules test_monitor test_e88 test_e88_conformance PROPERTIES
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test")

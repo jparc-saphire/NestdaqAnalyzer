@@ -411,9 +411,8 @@ int main(int argc, char** argv) {
                  e88Enabled ? &params : nullptr);
 
   if (restart) return kRestartStatus;
-  if (server && args.keepAlive) {
+  if (server && args.keepAlive && !gStop) {
     std::cout << "nda-replay: serving histograms, stop with Ctrl-C\n";
-    gStop = false;
     while (!gStop) {
       control();
       std::this_thread::sleep_for(std::chrono::milliseconds(100));

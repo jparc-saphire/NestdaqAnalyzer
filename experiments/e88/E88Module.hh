@@ -9,6 +9,7 @@
 #pragma once
 
 #include <array>
+#include <bitset>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -100,6 +101,7 @@ class E88Module : public monitor::Module {
   const TH2D* CorrSignalQuiet() const { return fCorrSignalQuiet; }
   const TH2D* CorrExcessQuiet() const { return fCorrExcessQuiet; }
   const TH2D* T1ClusterMatrix() const { return fT1ClusterMatrix; }
+  const TH2D* ScMrpcClusterMatrix() const { return fScMrpcClusterMatrix; }
   const TH1D* T1Leading(std::uint32_t fem, int channel) const;
   const TH2D* TotVsT1Leading(std::uint32_t fem, int channel) const;
   // SC module zero selects SC1 and module one selects SC2
@@ -174,6 +176,9 @@ class E88Module : public monitor::Module {
   void FillT1ClusterMatrix(const format::TimeFrameView& tf, const monitor::FrameContext& ctx);
   void FinalizeT1ClusterMatrix(double before);
   void ClearT1ClusterMatrix();
+  void FillScMrpcClusterMatrix(const format::TimeFrameView& tf, const monitor::FrameContext& ctx);
+  void FinalizeScMrpcClusterMatrix(double through);
+  void ClearScMrpcClusterMatrix();
   void FillT1Leading(const format::TimeFrameView& tf, const monitor::FrameContext& ctx);
   void ClearT1Leading();
   void FillDetectorScLeading(const std::array<std::vector<double>, 2>& origins);
@@ -212,6 +217,14 @@ class E88Module : public monitor::Module {
   std::vector<double> fMatrixT1;
   std::int64_t fMatrixLastFrame = 0;
   bool fMatrixCanCarry = false;
+  TH2D* fScMrpcClusterMatrix = nullptr;
+  std::vector<std::uint32_t> fCoincidenceFems;
+  std::vector<ClusterPair> fCoincidenceScPairs, fCoincidenceMrpcPairs;
+  std::bitset<44 * 12> fCoincidenceSeen;
+  double fCoincidenceWindowEnd = 0;
+  std::int64_t fCoincidenceLastFrame = 0;
+  bool fCoincidenceWindowActive = false;
+  bool fCoincidenceCanCarry = false;
   std::vector<double> fT1Times;      // same reference
   std::vector<double> fRecordTimes;  // same reference
   std::deque<Pending> fPendingT1;

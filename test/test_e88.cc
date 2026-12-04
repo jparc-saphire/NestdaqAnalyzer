@@ -1192,8 +1192,12 @@ void TestT1ClusterMapping() {
   for (int ch : {0, 1, 4, 5}) hits.push_back(Hit(ch, 1020));
   s.FeedHits(1, hits);
   CHECK_EQ(h->GetEntries(), 72.0);
+  CHECK_EQ(s.module->ScMrpcClusterMatrix()->GetEntries(), 36.0);
   for (int x : {0, 1, 20, 21, 22, 43})
-    for (int y : {0, 3, 4, 7, 8, 11}) CHECK_EQ(At(h, x, y), 2.0);
+    for (int y : {0, 3, 4, 7, 8, 11}) {
+      CHECK_EQ(At(h, x, y), 2.0);
+      CHECK_EQ(At(s.module->ScMrpcClusterMatrix(), x, y), 1.0);
+    }
   CHECK_EQ(At(h, 2, 0), 0.0);
   CHECK_EQ(At(h, 23, 0), 0.0);
   s.FeedHits(2, {Hit(6, 1100)});
@@ -1318,6 +1322,141 @@ void TestT1ClusterSettings() {
   }
 }
 
+void TestScMrpcClusterSelection() {
+  auto config = LeadingConfig();
+  config.settings.Set("matrix_t1_sc", {"1000", "1100"});
+  config.settings.Set("matrix_t1_mrpc", {"1000", "1100"});
+  config.channels.channels[6].name = "other_trigger";
+  LeadingSetup s(config);
+  const auto* h = s.module->ScMrpcClusterMatrix();
+  CHECK_EQ(h->GetNbinsX(), 44);
+  CHECK_EQ(h->GetNbinsY(), 12);
+  auto feed = [&](unsigned frame, double mrpc) {
+    s.FeedHits(frame, {Hit(0, 1000, 0), Hit(1, 1000, 0), Hit(4, mrpc, 0), Hit(5, mrpc, 0)});
+  };
+  feed(1, 950);
+  CHECK_EQ(h->GetEntries(), 1.0);
+  feed(2, 1049);
+  CHECK_EQ(h->GetEntries(), 2.0);
+  feed(3, 1050);
+  feed(4, 949);
+  s.FeedHits(5, {Hit(0, 1000), Hit(4, 1000), Hit(5, 1000)});
+  s.FeedHits(6, {Hit(0, 1000), Hit(1, 1000), Hit(4, 1000)});
+  s.FeedHits(7, {Hit(0, 970), Hit(1, 1030), Hit(4, 1000), Hit(5, 1000)});
+  s.FeedHits(8, {Hit(0, 1000), Hit(1, 1000), Hit(4, 970), Hit(5, 1030)});
+  CHECK_EQ(h->GetEntries(), 2.0);
+  CHECK_EQ(s.module->T1ClusterMatrix()->GetEntries(), 0.0);
+  s.engine.EndRun();
+  CHECK_EQ(h->GetEntries(), 2.0);
+}
+
+void TestScMrpcClusterWindows() {
+  LeadingSetup s;
+  const auto* h = s.module->ScMrpcClusterMatrix();
+  std::vector<std::uint64_t> hits = {Hit(0, 950), Hit(1, 950)};
+  for (double time : {1200., 1199., 1100., 1099., 1000.}) {
+    for (int ch : {0, 1, 2, 3, 4, 5}) hits.push_back(Hit(ch, time, 0));
+  }
+  s.FeedHits(1, hits);
+  CHECK_EQ(At(h, 0, 0), 3.0);
+  s.engine.Update();
+  TMemFile output("sc-mrpc-cluster.root", "RECREATE");
+  s.registry.Write(&output);
+  CHECK(output.Get<TH2D>("DAQ/analysis/sc_mrpc_cluster_100ns"));
+  auto* canvas = output.Get<TCanvas>("DAQ/analysis/sc_mrpc_cluster_100ns_canvas");
+  CHECK(canvas);
+  if (canvas) {
+    auto* saved = dynamic_cast<TH2D*>(canvas->GetPrimitive("sc_mrpc_cluster_100ns"));
+    CHECK(saved);
+    if (saved) CHECK_EQ(saved->GetEntries(), 3.0);
+  }
+  s.engine.Reset();
+  CHECK_EQ(h->GetEntries(), 0.0);
+  s.FeedHits(2, hits);
+  CHECK_EQ(h->GetEntries(), 3.0);
+  s.engine.BeginRun({2});
+  CHECK_EQ(h->GetEntries(), 0.0);
+
+  auto config = LeadingConfig();
+  config.detectors.planes[0].nSegments = 3;
+  config.detectors.planes[1].nSegments = 3;
+  for (int side = 0; side < 2; ++side) {
+    config.channels.channels.push_back(e88::MappedChannel{kFem, 10 + side, 0, 2, side, "SC2" + std::to_string(side)});
+    config.channels.channels.push_back(e88::MappedChannel{kFem, 12 + side, 1, 2, side, "MRPC2" + std::to_string(side)});
+  }
+  config.channels.byAddress.clear();
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup diagonal(config);
+  diagonal.FeedHits(1, {Hit(0, 1000), Hit(1, 1000), Hit(10, 1040), Hit(11, 1040),
+                         Hit(4, 960), Hit(5, 960), Hit(12, 1080), Hit(13, 1080)});
+  const auto* d = diagonal.module->ScMrpcClusterMatrix();
+  CHECK_EQ(d->GetEntries(), 2.0);
+  CHECK_EQ(At(d, 0, 0), 1.0);
+  CHECK_EQ(At(d, 1, 1), 1.0);
+  CHECK_EQ(At(d, 0, 1), 0.0);
+  CHECK_EQ(At(d, 1, 0), 0.0);
+}
+
+void TestScMrpcClusterFrames() {
+  auto config = LeadingConfig();
+  config.channels.channels[6].femId = kReceiver;
+  config.channels.byAddress.clear();
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup s(config);
+  const auto* h = s.module->ScMrpcClusterMatrix();
+  const std::vector<std::uint64_t> scTail = {Hit(0, 524268, 0), Hit(1, 524268, 0)};
+  const std::vector<std::uint64_t> mrpcTail = {Hit(4, 524268, 0), Hit(5, 524268, 0)};
+  s.FeedHits(10, scTail);
+  s.FeedHits(11, {Hit(4, 20), Hit(5, 20)});
+  CHECK_EQ(h->GetEntries(), 1.0);
+  s.FeedHits(12, {});
+  CHECK_EQ(h->GetEntries(), 1.0);
+  s.FeedHits(20, mrpcTail);
+  s.FeedHits(21, {Hit(0, 20), Hit(1, 20)});
+  CHECK_EQ(h->GetEntries(), 2.0);
+  s.FeedHits(30, {Hit(0, 524228, 0), Hit(1, 524228, 0), Hit(4, 524238, 0), Hit(5, 524238, 0)});
+  CHECK_EQ(h->GetEntries(), 3.0);
+  s.FeedHits(31, {Hit(0, 10), Hit(1, 10), Hit(4, 20), Hit(5, 20),
+                   Hit(0, 40), Hit(1, 40), Hit(4, 45), Hit(5, 45)});
+  CHECK_EQ(h->GetEntries(), 4.0);
+  s.FeedHits(40, scTail);
+  s.FeedHits(42, {Hit(4, 20), Hit(5, 20)});
+  s.Feed(50, {Frame(kFem, ::SubTimeFrame::TDC64H, 50, scTail)}, ::TimeFrame::TF_INCOMPLETE);
+  s.FeedHits(51, {Hit(4, 20), Hit(5, 20)});
+  s.FeedHits(60, scTail);
+  const std::uint64_t malformed = 0;
+  CHECK(!s.engine.Process(reinterpret_cast<const std::uint8_t*>(&malformed), sizeof(malformed)));
+  s.FeedHits(61, {Hit(4, 20), Hit(5, 20)});
+  CHECK_EQ(h->GetEntries(), 4.0);
+  s.FeedHits(70, scTail);
+  s.engine.Reset();
+  s.FeedHits(71, {Hit(4, 20), Hit(5, 20)});
+  CHECK_EQ(h->GetEntries(), 0.0);
+  auto both = scTail;
+  both.insert(both.end(), mrpcTail.begin(), mrpcTail.end());
+  s.FeedHits(80, both);
+  CHECK_EQ(h->GetEntries(), 0.0);
+  s.engine.EndRun();
+  CHECK_EQ(h->GetEntries(), 1.0);
+  s.engine.EndRun();
+  CHECK_EQ(h->GetEntries(), 1.0);
+  LeadingSetup sampled(config, 2);
+  sampled.FeedHits(10, scTail);
+  sampled.FeedHits(11, {});
+  sampled.FeedHits(12, {Hit(4, 20), Hit(5, 20)});
+  CHECK_EQ(sampled.module->ScMrpcClusterMatrix()->GetEntries(), 0.0);
+  LeadingSetup wrapped(config);
+  wrapped.FeedHits(0xFFFFFF, scTail);
+  wrapped.FeedHits(0, {Hit(4, 20), Hit(5, 20)});
+  CHECK_EQ(wrapped.module->ScMrpcClusterMatrix()->GetEntries(), 1.0);
+}
+
 void TestT1LeadingOptions() {
   e88::ParamOptions options;
   e88::T1LeadingOptions parsed;
@@ -1380,6 +1519,9 @@ int main() {
   TestT1ClusterMapping();
   TestT1ClusterFrames();
   TestT1ClusterSettings();
+  TestScMrpcClusterSelection();
+  TestScMrpcClusterWindows();
+  TestScMrpcClusterFrames();
   std::system(("rm -rf " + gDir).c_str());
   if (gFailures) {
     std::cerr << gFailures << " check(s) failed\n";

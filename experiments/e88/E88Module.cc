@@ -24,6 +24,8 @@ namespace nda::e88 {
 namespace {
 
 constexpr double kFrameNs = format::kHeartbeatFrameSeconds * 1e9;
+constexpr double kScMrpcHalfWidthNs = 50;
+constexpr double kScMrpcGroupWidthNs = 100;
 
 enum CounterBin {
   kBinT1 = 1,
@@ -247,6 +249,9 @@ E88Module::E88Module(E88Config config) : fConfig(std::move(config)) {
     }
   }
   if (fT1 >= 0) fLeadingFrames.emplace(fConfig.channels.channels[fT1].femId, LeadingFrames{});
+  fCoincidenceFems = fMatrixFems;
+  std::sort(fCoincidenceFems.begin(), fCoincidenceFems.end());
+  fCoincidenceFems.erase(std::unique(fCoincidenceFems.begin(), fCoincidenceFems.end()), fCoincidenceFems.end());
   if (fT1 >= 0) fMatrixFems.push_back(fConfig.channels.channels[fT1].femId);
   std::sort(fMatrixFems.begin(), fMatrixFems.end());
   fMatrixFems.erase(std::unique(fMatrixFems.begin(), fMatrixFems.end()), fMatrixFems.end());
@@ -498,6 +503,15 @@ void E88Module::Book(monitor::HistRegistry& r) {
     canvas->SetRightMargin(0.15);
     canvas->SetBottomMargin(0.13);
     fT1ClusterMatrix->Draw("COLZ");
+    fScMrpcClusterMatrix = r.Book2D(a, "sc_mrpc_cluster_100ns", ";SC cluster;MRPC cluster;Coincidence windows",
+                                    44, -0.5, 43.5, 12, -0.5, 11.5);
+    fScMrpcClusterMatrix->SetStats(false);
+    fScMrpcClusterMatrix->SetOption("COLZ");
+    auto* coincidence = r.BookCanvas(a, "sc_mrpc_cluster_100ns_canvas", "SC MRPC cluster matrix");
+    coincidence->cd();
+    coincidence->SetRightMargin(0.15);
+    coincidence->SetBottomMargin(0.13);
+    fScMrpcClusterMatrix->Draw("COLZ");
   }
 
   // Records of the B2TT receiver.
@@ -535,6 +549,7 @@ void E88Module::Book(monitor::HistRegistry& r) {
 void E88Module::BeginRun(const monitor::RunInfo&) {
   ClearT1Leading();
   ClearT1ClusterMatrix();
+  ClearScMrpcClusterMatrix();
   fCounts = Counts{};
   std::fill(fChannelHits.begin(), fChannelHits.end(), 0);
   fFemFrames.clear();
@@ -660,6 +675,7 @@ void E88Module::Process(const format::TimeFrameView& tf, const monitor::FrameCon
   sortTogether(fMrpcPairs, fMrpcCounters);
   std::sort(fT1Times.begin(), fT1Times.end());
   FillT1ClusterMatrix(tf, ctx);
+  FillScMrpcClusterMatrix(tf, ctx);
   for (auto& origins : scOrigins) std::sort(origins.begin(), origins.end());
   FillDetectorScLeading(scOrigins);
 
@@ -796,6 +812,75 @@ void E88Module::FillT1ClusterMatrix(const format::TimeFrameView& tf, const monit
   trim(fMatrixMrpcPairs, earliest - fMatrixMrpcWindow[1]);
   fMatrixCanCarry = true;
   fMatrixLastFrame = triggerFrames.last;
+}
+
+void E88Module::ClearScMrpcClusterMatrix() {
+  fCoincidenceScPairs.clear();
+  fCoincidenceMrpcPairs.clear();
+  fCoincidenceSeen.reset();
+  fCoincidenceWindowActive = false;
+  fCoincidenceCanCarry = false;
+}
+
+void E88Module::FinalizeScMrpcClusterMatrix(double through) {
+  const auto end = std::upper_bound(fCoincidenceScPairs.begin(), fCoincidenceScPairs.end(), through,
+                                    [](double t, const ClusterPair& p) { return t < p.time; });
+  auto first = fCoincidenceMrpcPairs.begin();
+  for (auto sc = fCoincidenceScPairs.begin(); sc != end; ++sc) {
+    while (first != fCoincidenceMrpcPairs.end() && first->time < sc->time - kScMrpcHalfWidthNs) ++first;
+    if (first == fCoincidenceMrpcPairs.end() || first->time >= sc->time + kScMrpcHalfWidthNs) continue;
+    if (!fCoincidenceWindowActive || sc->time >= fCoincidenceWindowEnd) {
+      fCoincidenceWindowEnd = sc->time + kScMrpcGroupWidthNs;
+      fCoincidenceWindowActive = true;
+      fCoincidenceSeen.reset();
+    }
+    for (auto mrpc = first; mrpc != fCoincidenceMrpcPairs.end() && mrpc->time < sc->time + kScMrpcHalfWidthNs; ++mrpc) {
+      const auto cell = static_cast<std::size_t>(sc->cluster * 12 + mrpc->cluster);
+      if (fCoincidenceSeen.test(cell)) continue;
+      fCoincidenceSeen.set(cell);
+      fScMrpcClusterMatrix->Fill(sc->cluster, mrpc->cluster);
+    }
+  }
+  fCoincidenceScPairs.erase(fCoincidenceScPairs.begin(), end);
+}
+
+void E88Module::FillScMrpcClusterMatrix(const format::TimeFrameView& tf, const monitor::FrameContext& ctx) {
+  if (!fScMrpcClusterMatrix || fCoincidenceFems.empty()) return;
+  const auto& reference = fLeadingFrames.at(fCoincidenceFems.front());
+  bool aligned = !format::IsIncomplete(*tf.header) && !format::IsTimeout(*tf.header) && reference.seen && reference.valid;
+  for (auto fem : fCoincidenceFems) {
+    const auto& frames = fLeadingFrames.at(fem);
+    aligned = aligned && frames.seen && frames.valid && frames.first == reference.first && frames.last == reference.last;
+  }
+  if (!aligned || !ctx.contiguous || !fCoincidenceCanCarry || reference.first != fCoincidenceLastFrame + 1) {
+    FinalizeScMrpcClusterMatrix(std::numeric_limits<double>::infinity());
+    ClearScMrpcClusterMatrix();
+  }
+  auto append = [&](const std::vector<double>& times, const std::vector<int>& counters,
+                     const std::vector<int>& clusters, std::vector<ClusterPair>& pairs) {
+    const auto previous = pairs.size();
+    for (std::size_t i = 0; i < times.size(); ++i) {
+      const int cluster = clusters[counters[i]];
+      if (cluster >= 0) pairs.push_back({fTfStartNs + times[i], cluster});
+    }
+    std::inplace_merge(pairs.begin(), pairs.begin() + previous, pairs.end(),
+                       [](const ClusterPair& a, const ClusterPair& b) { return a.time < b.time; });
+  };
+  append(fOrigins, fOriginCounters, fMatrixScClusters, fCoincidenceScPairs);
+  append(fMrpcPairs, fMrpcCounters, fMatrixMrpcClusters, fCoincidenceMrpcPairs);
+  const double boundary = static_cast<double>(reference.last + 1) * kFrameNs;
+  FinalizeScMrpcClusterMatrix(aligned ? boundary - kScMrpcHalfWidthNs : std::numeric_limits<double>::infinity());
+  if (!aligned) {
+    ClearScMrpcClusterMatrix();
+    return;
+  }
+  // Retain only the tail needed by unfinished SC windows or the next frame
+  const double earliest = fCoincidenceScPairs.empty() ? boundary : std::min(boundary, fCoincidenceScPairs.front().time);
+  fCoincidenceMrpcPairs.erase(fCoincidenceMrpcPairs.begin(),
+      std::lower_bound(fCoincidenceMrpcPairs.begin(), fCoincidenceMrpcPairs.end(), earliest - kScMrpcHalfWidthNs,
+                       [](const ClusterPair& p, double t) { return p.time < t; }));
+  fCoincidenceCanCarry = true;
+  fCoincidenceLastFrame = reference.last;
 }
 
 void E88Module::CollectFrame(const format::TimeFrameView& tf, const monitor::FrameContext& ctx) {
@@ -1199,6 +1284,8 @@ void E88Module::EndRun() {
   ClearT1Leading();
   FinalizeT1ClusterMatrix(std::numeric_limits<double>::infinity());
   ClearT1ClusterMatrix();
+  FinalizeScMrpcClusterMatrix(std::numeric_limits<double>::infinity());
+  ClearScMrpcClusterMatrix();
 }
 
 void E88Module::Update() {
