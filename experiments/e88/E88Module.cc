@@ -1,14 +1,19 @@
 #include "e88/E88Module.hh"
 
+#include <TCanvas.h>
 #include <TH1D.h>
 #include <TH2D.h>
 
 #include <algorithm>
 #include <cmath>
+#include <iomanip>
 #include <sstream>
+#include <stdexcept>
+#include <tuple>
 
 #include "e88/B2ttRecord.hh"
 #include "format/TdcWord.hh"
+#include "format/PulseWidth.hh"
 #include "modules/FemTable.hh"
 #include "monitor/HistRegistry.hh"
 
@@ -51,7 +56,86 @@ std::string List(const std::vector<std::string>& items, std::size_t max = 12) {
 // for every two-ended plane.
 std::string SideName(int nSides, int side) { return nSides == 1 ? "" : side == 0 ? "up" : "down"; }
 
+std::string ChannelName(int channel) {
+  return "ch" + std::string(channel < 10 ? "0" : "") + std::to_string(channel);
+}
+
+using ChannelHistograms = std::vector<std::pair<std::size_t, TH1*>>;
+
+void BookChannelCanvases(monitor::HistRegistry& registry, const E88Config& config,
+                         const std::string& leaf, const ChannelHistograms& channels) {
+  TVirtualPad::TContext context;
+  std::map<std::tuple<std::uint32_t, int, int, int>, std::array<TH1*, 8>> groups;
+  for (const auto& [index, hist] : channels) {
+    const auto& channel = config.channels.channels[index];
+    groups[{channel.femId, channel.plane, channel.segment / 8, channel.side}][channel.segment % 8] = hist;
+  }
+  for (const auto& [key, histograms] : groups) {
+    const auto [fem, planeIndex, block, side] = key;
+    const auto& plane = config.detectors.planes[planeIndex];
+    const bool mrpc = plane.detector == "MRPC" && plane.module == 0 && plane.layer == 0;
+    std::string name = mrpc ? "MRPC" + std::to_string(block) : E88Module::DisplayFolder(plane);
+    std::replace(name.begin(), name.end(), '/', '_');
+    if (plane.nSides == 2) name += side == 0 ? "_U" : "_D";
+    else if (plane.nSides > 2) name += "_side" + std::to_string(side);
+    if (!mrpc && plane.nSegments > 8) {
+      std::ostringstream range;
+      range << "_seg" << std::setfill('0') << std::setw(2) << block * 8 << "_"
+            << std::setw(2) << std::min(block * 8 + 7, plane.nSegments - 1);
+      name += range.str();
+    }
+    const std::string folder = "Channels/" + modules::FemLabel(fem) + "/" + leaf;
+    auto* canvas = registry.BookCanvas(folder, name, name);
+    canvas->Divide(4, 2);
+    for (int slot = 0; slot < 8; ++slot) {
+      auto* hist = histograms[slot];
+      if (!hist) continue;
+      auto* pad = canvas->cd(slot + 1);
+      hist->SetStats(false);
+      pad->SetLeftMargin(0.16);
+      pad->SetBottomMargin(0.14);
+      hist->GetYaxis()->SetTitleOffset(2.0);
+      hist->GetYaxis()->CenterTitle();
+      if (hist->GetDimension() == 2) pad->SetRightMargin(0.16);
+      hist->Draw(hist->GetDimension() == 2 ? "COLZ" : "HIST");
+    }
+  }
+}
+
 }  // namespace
+
+bool T1LeadingOptions::Validate(std::string& error) const {
+  for (const auto& range : {std::make_pair(scMinNs, scMaxNs), std::make_pair(mrpcMinNs, mrpcMaxNs)}) {
+    const double bins = (range.second - range.first) / binNs;
+    if (!std::isfinite(range.first) || !std::isfinite(range.second) || !std::isfinite(binNs) || binNs <= 0 ||
+        range.first >= range.second || std::fabs(range.first) >= kFrameNs || std::fabs(range.second) >= kFrameNs ||
+        !std::isfinite(bins) || bins < 1 || bins > 20000 || std::fabs(bins - std::round(bins)) > 1e-8) {
+      error = "T1 leading ranges must be finite and increasing with absolute limits below 524288 ns; "
+              "bin width must be positive and divide each range into 1 to 20000 bins";
+      return false;
+    }
+  }
+  return true;
+}
+
+std::string T1LeadingOptions::Text() const {
+  std::ostringstream os;
+  os << std::setprecision(17)
+     << "quantity T1 - leading time in ns\n"
+     << "selection all combinations with min inclusive and max exclusive\n"
+     << "timing_edge 0x0B for detectors and T1\n"
+     << "tot_vs_time positive reconstructed ToT only in ns\n"
+     << "tot_definition t(next 0x0D) - t(0x0B) on the same channel\n"
+     << "tot_pairing within one heartbeat frame with latest start retained\n"
+     << "tot_axis_ns -10 500 250\n"
+     << "sc_range_ns " << scMinNs << " " << scMaxNs << "\n"
+     << "refc_range_uses mrpc_range_ns\n"
+     << "ac_range_uses mrpc_range_ns\n"
+     << "mrpc_range_ns " << mrpcMinNs << " " << mrpcMaxNs << "\n"
+     << "bin_ns " << binNs << "\n"
+     << "cross_tf contiguous aligned heartbeat coverage only\n";
+  return os.str();
+}
 
 std::string E88Module::DisplayFolder(const Plane& p) {
   // Names of the E88 detector definition (module and layer as in the cable assignment table).
@@ -84,6 +168,8 @@ void E88Config::ApplySettings() {
 }
 
 E88Module::E88Module(E88Config config) : fConfig(std::move(config)) {
+  std::string error;
+  if (!fConfig.t1Leading.Validate(error)) throw std::invalid_argument(error);
   const auto& planes = fConfig.detectors.planes;
   fPlanes.resize(planes.size());
   fPlaneOffset.assign(planes.size(), 0);
@@ -102,14 +188,77 @@ E88Module::E88Module(E88Config config) : fConfig(std::move(config)) {
     if (planes[i].nSides == 2 && planes[i].detector == "MRPC") s.pairWindow = fConfig.mrpcPairWindowNs;
   }
   for (std::size_t i = 0; i < fConfig.channels.channels.size(); ++i) {
-    if (fConfig.channels.channels[i].name == "T1") fT1 = static_cast<int>(i);
-    if (fConfig.channels.channels[i].name == "SC-OR") fScOr = static_cast<int>(i);
-    if (fConfig.channels.channels[i].name == "MRPC-OR") fMrpcOr = static_cast<int>(i);
+    const auto& channel = fConfig.channels.channels[i];
+    if (channel.name == "SC-OR") fScOr = static_cast<int>(i);
+    if (channel.name == "MRPC-OR") fMrpcOr = static_cast<int>(i);
+    if (channel.name == "T1") fT1 = static_cast<int>(i);
+    const auto& detector = planes[channel.plane].detector;
+    if (detector == "SC" || detector == "MRPC" || detector == "REFC" || detector == "AC") {
+      LeadingChannel state;
+      state.mapIndex = i;
+      fLeadingChannels.push_back(std::move(state));
+      fLeadingFrames.emplace(channel.femId, LeadingFrames{});
+    }
   }
+  std::sort(fLeadingChannels.begin(), fLeadingChannels.end(), [this](const LeadingChannel& a, const LeadingChannel& b) {
+    const auto& left = fConfig.channels.channels[a.mapIndex];
+    const auto& right = fConfig.channels.channels[b.mapIndex];
+    if (left.femId != right.femId) return left.femId < right.femId;
+    return left.channel < right.channel;
+  });
+  for (const auto& state : fLeadingChannels) {
+    const auto& channel = fConfig.channels.channels[state.mapIndex];
+    if (planes[channel.plane].detector == "MRPC" || planes[channel.plane].detector == "REFC" ||
+        planes[channel.plane].detector == "AC") {
+      DetectorScChannel detector;
+      detector.mapIndex = state.mapIndex;
+      fDetectorScChannels.push_back(detector);
+    }
+  }
+  if (fT1 >= 0) fLeadingFrames.emplace(fConfig.channels.channels[fT1].femId, LeadingFrames{});
   fChannelHits.assign(fConfig.channels.channels.size(), 0);
 }
 
 void E88Module::Book(monitor::HistRegistry& r) {
+  ChannelHistograms t1Histograms, totHistograms;
+  fChannelTot.assign(fConfig.channels.channels.size(), nullptr);
+  std::map<std::pair<std::uint32_t, int>, std::size_t> ordered;
+  for (std::size_t i = 0; i < fConfig.channels.channels.size(); ++i) {
+    const auto& channel = fConfig.channels.channels[i];
+    ordered[{channel.femId, channel.channel}] = i;
+  }
+  for (const auto& entry : ordered) {
+    const auto index = entry.second;
+    const auto& channel = fConfig.channels.channels[index];
+    const std::string name = ChannelName(channel.channel);
+    const std::string folder = "Channels/" + modules::FemLabel(channel.femId) + "/tot_channels";
+    auto* hist = r.Book1D(folder, name, name + " " + channel.name + ";ToT [ns];pulses", 240, -10, 50);
+    hist->SetStats(false);
+    fChannelTot[index] = hist;
+    totHistograms.emplace_back(index, hist);
+  }
+
+  for (auto& state : fLeadingChannels) {
+    const auto& channel = fConfig.channels.channels[state.mapIndex];
+    const auto& plane = fConfig.detectors.planes[channel.plane];
+    const auto& options = fConfig.t1Leading;
+    const bool sc = plane.detector == "SC";
+    const double lo = sc ? options.scMinNs : options.mrpcMinNs;
+    const double hi = sc ? options.scMaxNs : options.mrpcMaxNs;
+    const std::string name = ChannelName(channel.channel);
+    const std::string folder = "Channels/" + modules::FemLabel(channel.femId);
+    const std::string title = name + " " + channel.name + ";"
+                              "T1 - leading time [ns];combinations";
+    const int bins = static_cast<int>(std::lround((hi - lo) / options.binNs));
+    state.hist = r.Book1D(folder + "/t1_minus_leading", name, title, bins, lo, hi);
+    t1Histograms.emplace_back(state.mapIndex, state.hist);
+    const std::string totTitle = DisplayFolder(plane) + " " + channel.name + " ToT vs T1 - leading time;"
+                                 "T1 - leading time [ns];ToT [ns];combinations";
+    state.totVsTime = r.Book2D(folder + "/tot_vs_t1_minus_leading", name, totTitle, bins, lo, hi, 250, -10, 500);
+    state.totVsTime->SetOption("COLZ");
+  }
+  BookChannelCanvases(r, fConfig, "t1_minus_leading", t1Histograms);
+  BookChannelCanvases(r, fConfig, "tot_channels", totHistograms);
   const auto& planes = fConfig.detectors.planes;
   for (std::size_t i = 0; i < planes.size(); ++i) {
     const auto& p = planes[i];
@@ -138,7 +287,7 @@ void E88Module::Book(monitor::HistRegistry& r) {
       const std::string what = twoSided ? " " + sideName : "";
       TH1D* h = r.Book1D(folder, "hits" + suffix, L + what + " leading edges, no coincidence;;hits", p.nSegments, 0,
                          p.nSegments);
-      TH2D* t = r.Book2D(folder, "tot" + suffix, L + what + " ToT;;ToT [ns]", p.nSegments, 0, p.nSegments, 250, 0, 500);
+      TH2D* t = r.Book2D(folder, "tot" + suffix, L + what + " ToT;;ToT [ns]", p.nSegments, 0, p.nSegments, 250, -10, 500);
       TH2D* d = r.Book2D(folder, "dt_sc_meantime" + suffix, L + what + " time - nearest SC mean time;;#Deltat [ns]",
                          p.nSegments, 0, p.nSegments, bins, lo, hi);
       for (TH1* x : {static_cast<TH1*>(h), static_cast<TH1*>(t), static_cast<TH1*>(d)}) {
@@ -206,6 +355,40 @@ void E88Module::Book(monitor::HistRegistry& r) {
       fScMrpcWindow[0] = fConfig.settings.Number("e88sw_mrpc", 0, -50);
       fScMrpcWindow[1] = fConfig.settings.Number("e88sw_mrpc", 1, 50);
     }
+  }
+
+  for (auto& state : fDetectorScChannels) {
+    const auto& channel = fConfig.channels.channels[state.mapIndex];
+    const std::string folder = "Channels/" + modules::FemLabel(channel.femId);
+    const std::string name = ChannelName(channel.channel);
+    const auto& plane = fConfig.detectors.planes[channel.plane];
+    const auto range = plane.detector == "AC" ? TimeWindow(fConfig.settings, plane) :
+        std::make_pair(fMrpcMinusSc->GetXaxis()->GetXmin(), fMrpcMinusSc->GetXaxis()->GetXmax());
+    const double lo = range.first, hi = range.second;
+    const int bins = plane.detector == "AC" ?
+        std::max(50, std::min(2000, static_cast<int>(std::lround(hi - lo)))) : fMrpcMinusSc->GetNbinsX();
+    for (int sc = 0; sc < 2; ++sc) {
+      const std::string reference = "SC" + std::to_string(sc + 1) + " pair mean time";
+      const std::string quantity = fConfig.detectors.planes[channel.plane].detector + " leading time - " + reference;
+      const std::string path = "leading_minus_sc" + std::to_string(sc + 1) + "_pair";
+      state.time[sc] = r.Book1D(folder + "/" + path, name, name + " " + channel.name + " " + quantity + ";" +
+                               quantity + " [ns];combinations", bins, lo, hi);
+      state.time[sc]->SetStats(false);
+      state.totVsTime[sc] = r.Book2D(folder + "/tot_vs_" + path, name, name + " " + channel.name + ";" +
+                                    quantity + " [ns];" + fConfig.detectors.planes[channel.plane].detector + " ToT [ns];combinations", bins, lo, hi, 250, -10, 500);
+      state.totVsTime[sc]->SetOption("COLZ");
+    }
+  }
+
+  for (int sc = 0; sc < 2; ++sc) {
+    ChannelHistograms times, correlations;
+    for (const auto& state : fDetectorScChannels) {
+      times.emplace_back(state.mapIndex, state.time[sc]);
+      correlations.emplace_back(state.mapIndex, state.totVsTime[sc]);
+    }
+    const std::string leaf = "leading_minus_sc" + std::to_string(sc + 1) + "_pair";
+    BookChannelCanvases(r, fConfig, leaf, times);
+    BookChannelCanvases(r, fConfig, "tot_vs_" + leaf, correlations);
   }
 
   // Selection of the SC coincidence filter: a time frame with an up/down pair in any SC segment.
@@ -306,6 +489,7 @@ void E88Module::Book(monitor::HistRegistry& r) {
 }
 
 void E88Module::BeginRun(const monitor::RunInfo&) {
+  ClearT1Leading();
   fCounts = Counts{};
   std::fill(fChannelHits.begin(), fChannelHits.end(), 0);
   fFemFrames.clear();
@@ -361,12 +545,15 @@ void E88Module::Process(const format::TimeFrameView& tf, const monitor::FrameCon
   fMrpcCounters.clear();
   fT1Times.clear();
   fRecordTimes.clear();
+  for (auto& frames : fLeadingFrames) frames.second = LeadingFrames{};
 
   CollectFrame(tf, ctx);
+  FillT1Leading(tf, ctx);
 
   // Two-ended coincidences; SC pairs give the time origins.
   const auto& planes = fConfig.detectors.planes;
   std::vector<char> used;
+  std::array<std::vector<double>, 2> scOrigins;
   for (std::size_t pi = 0; pi < fPlanes.size(); ++pi) {
     auto& s = fPlanes[pi];
     if (s.pairWindow <= 0) continue;
@@ -398,7 +585,10 @@ void E88Module::Process(const format::TimeFrameView& tf, const monitor::FrameCon
         s.pairs->Fill(seg);
         s.pairDt->Fill(seg, bestDt);
         if (isSc) {
-          fOrigins.push_back(0.5 * (ha.t + b[best].t));
+          const double mean = 0.5 * (ha.t + b[best].t);
+          fOrigins.push_back(mean);
+          if (planes[pi].layer == 0 && planes[pi].module >= 0 && planes[pi].module < 2)
+            scOrigins[planes[pi].module].push_back(mean);
           fOriginCounters.push_back(fPlaneOffset[pi] + seg);
         } else if (planes[pi].detector == "MRPC") {
           fMrpcPairs.push_back(0.5 * (ha.t + b[best].t));
@@ -423,6 +613,8 @@ void E88Module::Process(const format::TimeFrameView& tf, const monitor::FrameCon
   };
   sortTogether(fOrigins, fOriginCounters);
   sortTogether(fMrpcPairs, fMrpcCounters);
+  for (auto& origins : scOrigins) std::sort(origins.begin(), origins.end());
+  FillDetectorScLeading(scOrigins);
 
   // MRPC pairs against SC pairs: the distribution of the mean-time difference and the coincidences of the filter.
   fScMrpcTf->Fill(1);
@@ -506,12 +698,31 @@ void E88Module::CollectFrame(const format::TimeFrameView& tf, const monitor::Fra
           break;
         }
       }
+      auto coverage = fLeadingFrames.find(fem);
+      if (coverage != fLeadingFrames.end()) {
+        auto& span = coverage->second;
+        if (!haveFrame) {
+          span.valid = false;
+        } else {
+          const auto absoluteFrame = static_cast<std::int64_t>(fFrameSpan) + SignedFrameDiff(frame, tfFrame);
+          if (!span.seen) span.first = absoluteFrame;
+          else if (absoluteFrame != span.last + 1) span.valid = false;
+          span.last = absoluteFrame;
+          span.seen = true;
+        }
+      }
       if (!haveFrame) continue;
       ++fFemFrames[fem];
       const double frameStart = static_cast<double>(SignedFrameDiff(frame, tfFrame)) * kFrameNs;
+      std::vector<std::uint32_t> widths(hbf.nWords, 0);
+      for (const auto& pulse : format::ReconstructPulseWidths(hbf, kind, stream)) {
+        if (pulse.width > 0) widths[pulse.startWordIndex] = pulse.width;
+      }
+      std::size_t wordIndex = 0;
       record.clear();
       recordSize = 0;
       stream.ForEach(hbf, [&](std::uint64_t w, format::WordRole role, std::size_t size) {
+        const auto width = widths[wordIndex++];
         if (role == format::WordRole::kRecordHeader) {
           if (!record.empty()) ++fCounts.b2ttUndecodable;  // previous record was cut short
           record.clear();
@@ -535,11 +746,14 @@ void E88Module::CollectFrame(const format::TimeFrameView& tf, const monitor::Fra
           ++fChannelHits[index];
           auto& s = fPlanes[mc->plane];
           const double t = frameStart + hit.tdc * unit;
-          const double tot = hit.tot * unit;
+          const double tot = width * unit;
           s.hits[mc->segment * s.sideCount + mc->side].push_back(Hit{t, tot});
           s.hitPattern->Fill(mc->segment, s.sideCount == 2 ? 1 - mc->side : 0);  // down (side 1) in the lower row
           s.sideHits[mc->side]->Fill(mc->segment);
-          if (hit.tot > 0) s.tot[mc->side]->Fill(mc->segment, tot);
+          if (width > 0) {
+            s.tot[mc->side]->Fill(mc->segment, tot);
+            fChannelTot[index]->Fill(tot);
+          }
           if (s.grid) s.grid->Fill(mc->segment % 3, mc->segment / 3);
           if (index == fScOr || index == fMrpcOr) {
             const auto sec = static_cast<std::size_t>(runSeconds);
@@ -562,6 +776,123 @@ void E88Module::CollectFrame(const format::TimeFrameView& tf, const monitor::Fra
         }
       });
       if (!record.empty()) ++fCounts.b2ttUndecodable;
+    }
+  }
+}
+
+const TH1D* E88Module::T1Leading(std::uint32_t fem, int channel) const {
+  for (const auto& state : fLeadingChannels) {
+    const auto& mapped = fConfig.channels.channels[state.mapIndex];
+    if (mapped.femId == fem && mapped.channel == channel) return state.hist;
+  }
+  return nullptr;
+}
+
+const TH2D* E88Module::TotVsT1Leading(std::uint32_t fem, int channel) const {
+  for (const auto& state : fLeadingChannels) {
+    const auto& mapped = fConfig.channels.channels[state.mapIndex];
+    if (mapped.femId == fem && mapped.channel == channel) return state.totVsTime;
+  }
+  return nullptr;
+}
+
+const TH1D* E88Module::LeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const {
+  if (scModule < 0 || scModule >= 2) return nullptr;
+  for (const auto& state : fDetectorScChannels) {
+    const auto& mapped = fConfig.channels.channels[state.mapIndex];
+    if (mapped.femId == fem && mapped.channel == channel) return state.time[scModule];
+  }
+  return nullptr;
+}
+
+const TH2D* E88Module::TotVsLeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const {
+  if (scModule < 0 || scModule >= 2) return nullptr;
+  for (const auto& state : fDetectorScChannels) {
+    const auto& mapped = fConfig.channels.channels[state.mapIndex];
+    if (mapped.femId == fem && mapped.channel == channel) return state.totVsTime[scModule];
+  }
+  return nullptr;
+}
+
+void E88Module::FillDetectorScLeading(const std::array<std::vector<double>, 2>& origins) {
+  for (auto& state : fDetectorScChannels) {
+    const auto& channel = fConfig.channels.channels[state.mapIndex];
+    const auto& plane = fPlanes[channel.plane];
+    const auto& hits = plane.hits[channel.segment * plane.sideCount + channel.side];
+    for (int sc = 0; sc < 2; ++sc) {
+      const double lo = state.time[sc]->GetXaxis()->GetXmin(), hi = state.time[sc]->GetXaxis()->GetXmax();
+      for (const auto& hit : hits) {
+        auto pair = std::upper_bound(origins[sc].begin(), origins[sc].end(), hit.t - hi);
+        for (; pair != origins[sc].end() && *pair <= hit.t - lo; ++pair) {
+          const double dt = hit.t - *pair;
+          state.time[sc]->Fill(dt);
+          if (hit.tot > 0) state.totVsTime[sc]->Fill(dt, hit.tot);
+        }
+      }
+    }
+  }
+}
+
+void E88Module::ClearT1Leading() {
+  fLeadingT1.clear();
+  for (auto& state : fLeadingChannels) {
+    state.pendingHits.clear();
+    state.pendingT1.clear();
+    state.currentHits.clear();
+    state.canCarry = false;
+  }
+}
+
+void E88Module::FillT1Leading(const format::TimeFrameView& tf, const monitor::FrameContext& ctx) {
+  if (fT1 < 0) return;
+  fLeadingT1.clear();
+  for (double t : fT1Times) fLeadingT1.push_back(fTfStartNs + t);
+  std::sort(fLeadingT1.begin(), fLeadingT1.end());
+  const auto& triggerFrames = fLeadingFrames.at(fConfig.channels.channels[fT1].femId);
+  for (auto& state : fLeadingChannels) {
+    const auto& channel = fConfig.channels.channels[state.mapIndex];
+    const auto& plane = fPlanes[channel.plane];
+    state.currentHits.clear();
+    for (const auto& hit : plane.hits[channel.segment * plane.sideCount + channel.side])
+      state.currentHits.push_back(Hit{fTfStartNs + hit.t, hit.tot});
+    std::sort(state.currentHits.begin(), state.currentHits.end(), [](const Hit& a, const Hit& b) { return a.t < b.t; });
+    const double lo = state.hist->GetXaxis()->GetXmin();
+    const double hi = state.hist->GetXaxis()->GetXmax();
+    auto fill = [&](const std::vector<double>& triggers, const std::vector<Hit>& hits) {
+      auto first = hits.begin();
+      for (double t1 : triggers) {
+        while (first != hits.end() && t1 - first->t >= hi) ++first;
+        for (auto hit = first; hit != hits.end(); ++hit) {
+          const double dt = t1 - hit->t;
+          if (dt < lo) break;
+          if (dt < hi) {
+            state.hist->Fill(dt);
+            if (hit->tot > 0) state.totVsTime->Fill(dt, hit->tot);
+          }
+        }
+      }
+    };
+    fill(fLeadingT1, state.currentHits);
+
+    const auto& hitFrames = fLeadingFrames.at(channel.femId);
+    const bool aligned = !format::IsIncomplete(*tf.header) && !format::IsTimeout(*tf.header) &&
+                         triggerFrames.seen && triggerFrames.valid && hitFrames.seen && hitFrames.valid &&
+                         triggerFrames.first == hitFrames.first && triggerFrames.last == hitFrames.last;
+    if (aligned && ctx.contiguous && state.canCarry && triggerFrames.first == state.lastFrame + 1) {
+      fill(fLeadingT1, state.pendingHits);
+      fill(state.pendingT1, state.currentHits);
+    }
+    state.pendingHits.clear();
+    state.pendingT1.clear();
+    state.canCarry = aligned;
+    if (aligned) {
+      state.lastFrame = triggerFrames.last;
+      // Keep copies of the final heartbeat tail and never pointers into the input buffer
+      const double before = static_cast<double>(state.lastFrame + 1) * kFrameNs - std::max(std::fabs(lo), std::fabs(hi));
+      state.pendingHits.assign(std::lower_bound(state.currentHits.begin(), state.currentHits.end(), before,
+                                                [](const Hit& hit, double time) { return hit.t < time; }),
+                               state.currentHits.end());
+      state.pendingT1.assign(std::lower_bound(fLeadingT1.begin(), fLeadingT1.end(), before), fLeadingT1.end());
     }
   }
 }
@@ -738,7 +1069,10 @@ void E88Module::AnalyseNoise(std::size_t second) {
   if (kept) ++fPassPerSecond[second];
 }
 
-void E88Module::EndRun() { FinalizePending(1e300); }
+void E88Module::EndRun() {
+  FinalizePending(1e300);
+  ClearT1Leading();
+}
 
 void E88Module::Update() {
   fCounters->SetBinContent(kBinT1, static_cast<double>(fCounts.t1));
@@ -831,6 +1165,10 @@ void E88Module::Update() {
 void E88Module::Report(monitor::WarningList& out) const {
   using monitor::Check;
   using monitor::Severity;
+  if (fT1 < 0 && !fLeadingChannels.empty()) {
+    out.push_back({Check::kTrigger, Severity::kWarning, Name(),
+                   "T1 leading histograms are empty: select a channel map containing the channel named T1"});
+  }
   for (const auto& w : fConfig.channels.warnings) out.push_back({Check::kDetectors, Severity::kWarning, Name(), "channel map: " + w});
   for (const auto& w : fConfig.settings.warnings) out.push_back({Check::kDetectors, Severity::kWarning, Name(), "settings: " + w});
   if (fTimeFrames >= 100) {
@@ -910,6 +1248,11 @@ std::string E88Module::JsonSummary() const {
      << ", \"b2tt_resync_changes\": " << c.b2ttResyncChanges
      << ", \"t1_minus_sc_mean\": " << fT1MinusSc->GetMean() << ", \"t1_minus_sc_entries\": " << fT1MinusSc->GetEntries()
      << ", \"b2tt_minus_t1_mean\": " << fB2ttMinusT1->GetMean() << ", \"b2tt_minus_t1_rms\": " << fB2ttMinusT1->GetRMS()
+     << ", \"t1_leading\": {\"sc_min_ns\": " << fConfig.t1Leading.scMinNs
+     << ", \"sc_max_ns\": " << fConfig.t1Leading.scMaxNs
+     << ", \"mrpc_min_ns\": " << fConfig.t1Leading.mrpcMinNs
+     << ", \"mrpc_max_ns\": " << fConfig.t1Leading.mrpcMaxNs
+     << ", \"bin_ns\": " << fConfig.t1Leading.binNs << "}"
      << ", \"pairs\": {";
   for (std::size_t i = 0; i < fPlanes.size(); ++i) {
     os << (i ? ", " : "") << "\"" << fConfig.detectors.planes[i].Label() << "\": " << fPlanes[i].pairsTotal;

@@ -77,12 +77,15 @@ void Usage() {
                "  --record-type T       6-bit word type that starts a multi-word record (word count in [49:44]);\n"
                "                        may be repeated\n"
                "  --quiet               do not print warnings while running\n"
-               "E88 monitor (enabled by any of these):\n"
+               "E88 monitor (requires parameter files):\n"
                "  --param INDEX         parameter index (param_index v1), files chosen by the run number\n"
                "  --detector-def FILE   detector definition (detector_def v1), overrides the index\n"
                "  --channel-map FILE    channel map (channel_map v1), overrides the index\n"
                "  --settings FILE       settings (settings v1), overrides the index; b2tt_data_type is\n"
                "                        registered as a record type\n"
+               "  --t1-sc-range MIN:MAX  per channel T1 minus SC leading time [ns] (default -1000:1000)\n"
+               "  --t1-mrpc-range MIN:MAX  per channel T1 minus MRPC leading time [ns] (default -1000:1000)\n"
+               "  --t1-bin-ns WIDTH      bin width for both ranges [ns] (default 1)\n"
                "  --e88-allow-unassigned  skip channel-map rows with '-' in fem_ip and ch (cabling not fixed yet)\n"
                "                        instead of failing; the number of skipped rows is reported\n"
                "The parameter files used (path and SHA-256) are printed and written to the summary JSON\n"
@@ -151,6 +154,12 @@ bool ParseArgs(int argc, char** argv, Args& a) {
       if (!value(a.e88.channelMap)) return false;
     } else if (k == "--settings") {
       if (!value(a.e88.settings)) return false;
+    } else if (k == "--t1-sc-range") {
+      if (!value(a.e88.t1ScRange)) return false;
+    } else if (k == "--t1-mrpc-range") {
+      if (!value(a.e88.t1MrpcRange)) return false;
+    } else if (k == "--t1-bin-ns") {
+      if (!value(a.e88.t1BinNs)) return false;
     } else if (k == "--e88-allow-unassigned") {
       a.e88.allowUnassigned = true;
     } else if (k == "--expect-fem") {

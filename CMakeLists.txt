@@ -45,7 +45,7 @@ target_compile_options(nda_format PRIVATE ${NDA_WARNINGS})
 # ------------------------------------------------------------------------------
 # Core: monitor framework and generic modules (ROOT histograms, no FairMQ)
 # ------------------------------------------------------------------------------
-find_package(ROOT REQUIRED COMPONENTS Core RIO Hist RHTTP)
+find_package(ROOT REQUIRED COMPONENTS Core RIO Hist RHTTP Gpad)
 
 add_library(nda_monitor STATIC
   core/monitor/HistRegistry.cc
@@ -56,7 +56,7 @@ add_library(nda_monitor STATIC
   core/modules/DaqHealthModule.cc
   core/modules/ChannelModule.cc
 )
-target_link_libraries(nda_monitor PUBLIC nda_format ROOT::Core ROOT::RIO ROOT::Hist ROOT::RHTTP)
+target_link_libraries(nda_monitor PUBLIC nda_format ROOT::Core ROOT::RIO ROOT::Hist ROOT::RHTTP ROOT::Gpad)
 target_compile_options(nda_monitor PRIVATE ${NDA_WARNINGS})
 
 # ------------------------------------------------------------------------------
@@ -158,6 +158,10 @@ if(NDA_BUILD_TESTS)
   set_tests_properties(e88_conformance PROPERTIES SKIP_RETURN_CODE 77)
   # The developer tool tools/analyzer-dev.py (tested with a stand-in for nda-replay).
   find_package(Python3 COMPONENTS Interpreter)
+  find_program(NDA_NODE_EXECUTABLE node)
+  if(NDA_NODE_EXECUTABLE)
+    add_test(NAME browser_reset COMMAND ${NDA_NODE_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/test/test_browser_reset.mjs")
+  endif()
   if(Python3_FOUND)
     add_test(NAME analyzer_dev COMMAND ${Python3_EXECUTABLE} -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tools"
              -p "test_analyzer_dev.py")

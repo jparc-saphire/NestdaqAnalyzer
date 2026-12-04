@@ -1,9 +1,11 @@
 #include "monitor/HistRegistry.hh"
 
+#include <TCanvas.h>
 #include <TDirectory.h>
 #include <TH1D.h>
 #include <TH2D.h>
 #include <THttpServer.h>
+#include <TROOT.h>
 
 #include "monitor/Warning.hh"
 
@@ -41,8 +43,10 @@ HistRegistry::HistRegistry(THttpServer* server) : fServer(server) {}
 
 HistRegistry::~HistRegistry() {
   if (fServer) {
+    for (auto& e : fCanvases) fServer->Unregister(e.canvas.get());
     for (auto& e : fEntries) fServer->Unregister(e.hist.get());
   }
+  fCanvases.clear();
 }
 
 void HistRegistry::Register(const std::string& folder, TH1* hist) {
@@ -65,6 +69,35 @@ TH2D* HistRegistry::Book2D(const std::string& folder, const std::string& name, c
   return h;
 }
 
+TCanvas* HistRegistry::BookCanvas(const std::string& folder, const std::string& name, const std::string& title) {
+  TVirtualPad::TContext context;
+  static unsigned serial = 0;
+  const std::string internalName = "nda_canvas_" + std::to_string(++serial);
+  auto canvas = std::make_unique<TCanvas>(internalName.c_str(), title.c_str(), 1600, 800);
+  // The registry owns the canvas and allows equal names in different folders
+  gROOT->GetListOfCanvases()->Remove(canvas.get());
+  canvas->SetName(name.c_str());
+  auto* result = canvas.get();
+  if (fServer) {
+    fServer->Register(("/" + folder).c_str(), result);
+    fServer->SetItemField(("/" + folder + "/" + name).c_str(), "_nda_canvas_same_folder", "true");
+  }
+  fCanvases.push_back(CanvasEntry{folder, std::move(canvas)});
+  return result;
+}
+
+void HistRegistry::UpdateCanvases() const {
+  TVirtualPad::TContext context;
+  for (const auto& e : fCanvases) {
+    TIter next(e.canvas->GetListOfPrimitives());
+    while (auto* object = next()) {
+      if (auto* pad = dynamic_cast<TVirtualPad*>(object)) pad->Modified();
+    }
+    e.canvas->Modified();
+    e.canvas->Update();
+  }
+}
+
 void HistRegistry::Publish(const std::string& folder, TObject* object) {
   if (fServer) fServer->Register(("/" + folder).c_str(), object);
 }
@@ -85,24 +118,28 @@ void HistRegistry::MarkInstant(TH1* hist) {
 
 void HistRegistry::ResetAll() {
   for (auto& e : fEntries) e.hist->Reset();
+  UpdateCanvases();
 }
 
 void HistRegistry::Write(TDirectory* dir) const {
-  for (const auto& e : fEntries) {
+  UpdateCanvases();
+  auto write = [dir](const std::string& folder, TObject* object) {
     TDirectory* d = dir;
     std::size_t start = 0;
-    while (start < e.folder.size()) {
-      auto end = e.folder.find('/', start);
-      if (end == std::string::npos) end = e.folder.size();
-      const std::string part = e.folder.substr(start, end - start);
+    while (start < folder.size()) {
+      auto end = folder.find('/', start);
+      if (end == std::string::npos) end = folder.size();
+      const std::string part = folder.substr(start, end - start);
       if (!part.empty()) {
         TDirectory* sub = d->GetDirectory(part.c_str());
         d = sub ? sub : d->mkdir(part.c_str());
       }
       start = end + 1;
     }
-    d->WriteTObject(e.hist.get(), e.hist->GetName(), "Overwrite");
-  }
+    d->WriteTObject(object, object->GetName(), "Overwrite");
+  };
+  for (const auto& e : fEntries) write(e.folder, e.hist.get());
+  for (const auto& e : fCanvases) write(e.folder, e.canvas.get());
 }
 
 }  // namespace nda::monitor
