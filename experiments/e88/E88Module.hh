@@ -101,6 +101,7 @@ class E88Module : public monitor::Module {
   const TH2D* CorrSignalQuiet() const { return fCorrSignalQuiet; }
   const TH2D* CorrExcessQuiet() const { return fCorrExcessQuiet; }
   const TH2D* T1ClusterMatrix() const { return fT1ClusterMatrix; }
+  const TH2D* T1TightClusterMatrix() const { return fT1TightClusterMatrix; }
   const TH2D* ScMrpcClusterMatrix() const { return fScMrpcClusterMatrix; }
   const TH1D* T1Leading(std::uint32_t fem, int channel) const;
   const TH2D* TotVsT1Leading(std::uint32_t fem, int channel) const;
@@ -171,11 +172,19 @@ class E88Module : public monitor::Module {
     double time = 0;
     int cluster = 0;
   };
+  struct TightMrpcPair {
+    double early = 0;
+    double late = 0;
+    int cluster = 0;
+  };
 
   void CollectFrame(const format::TimeFrameView& tf, const monitor::FrameContext& ctx);
   void FillT1ClusterMatrix(const format::TimeFrameView& tf, const monitor::FrameContext& ctx);
   void FinalizeT1ClusterMatrix(double before);
   void ClearT1ClusterMatrix();
+  void FillT1TightClusterMatrix(const format::TimeFrameView& tf, const monitor::FrameContext& ctx,
+                                std::vector<TightMrpcPair>& currentMrpc);
+  void ClearT1TightClusterMatrix();
   void FillScMrpcClusterMatrix(const format::TimeFrameView& tf, const monitor::FrameContext& ctx);
   void FinalizeScMrpcClusterMatrix(double through);
   void ClearScMrpcClusterMatrix();
@@ -209,6 +218,11 @@ class E88Module : public monitor::Module {
   std::vector<int> fPlaneOffset;  // per plane: first index on its detector's axis
   int fNumScCounters = 0, fNumMrpcCounters = 0;
   TH2D* fT1ClusterMatrix = nullptr;
+  TH2D* fT1TightClusterMatrix = nullptr;
+  std::vector<ClusterPair> fTightScPairs;
+  std::vector<TightMrpcPair> fTightMrpcPairs;
+  std::int64_t fTightLastFrame = 0;
+  bool fTightCanCarry = false;
   double fMatrixScWindow[2] = {0, 400};
   double fMatrixMrpcWindow[2] = {0, 400};
   std::vector<int> fMatrixScClusters, fMatrixMrpcClusters;

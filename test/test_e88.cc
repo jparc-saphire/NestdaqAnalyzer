@@ -1457,6 +1457,169 @@ void TestScMrpcClusterFrames() {
   CHECK_EQ(wrapped.module->ScMrpcClusterMatrix()->GetEntries(), 1.0);
 }
 
+void TestT1TightSelection() {
+  LeadingSetup s;
+  const auto* h = s.module->T1TightClusterMatrix();
+  CHECK(h);
+  if (!h) return;
+  auto feed = [&](unsigned frame, double sc, double mrpc, bool trigger = true) {
+    std::vector<std::uint64_t> hits = {Hit(0, sc - 5, 0), Hit(1, sc + 5, 0),
+                                       Hit(4, mrpc, 0), Hit(5, mrpc, 0)};
+    if (trigger) hits.push_back(Hit(6, 1000, 0));
+    s.FeedHits(frame, std::move(hits));
+  };
+  feed(1, 760, 750);
+  CHECK_EQ(h->GetEntries(), 1.0);
+  feed(2, 780, 780);
+  CHECK_EQ(h->GetEntries(), 2.0);
+  feed(3, 740, 740);
+  feed(4, 781, 781);
+  feed(5, 760, 830);
+  feed(6, 760, 749);
+  feed(7, 760, 760, false);
+  CHECK_EQ(h->GetEntries(), 2.0);
+  feed(8, 741, 810);
+  CHECK_EQ(h->GetEntries(), 3.0);
+  s.FeedHits(9, {Hit(0, 760), Hit(4, 760), Hit(5, 760), Hit(6, 1000)});
+  s.FeedHits(10, {Hit(0, 730), Hit(1, 790), Hit(4, 760), Hit(5, 760), Hit(6, 1000)});
+  CHECK_EQ(h->GetEntries(), 3.0);
+  s.FeedHits(11, {Hit(0, 760), Hit(1, 760), Hit(2, 700), Hit(3, 700),
+                   Hit(4, 700), Hit(5, 700), Hit(6, 1000)});
+  s.FeedHits(12, {Hit(0, 760), Hit(1, 760), Hit(4, 950), Hit(5, 950),
+                   Hit(6, 1000), Hit(6, 1200)});
+  CHECK_EQ(h->GetEntries(), 3.0);
+  s.engine.EndRun();
+  CHECK_EQ(h->GetEntries(), 3.0);
+}
+
+void TestT1TightBothEnds() {
+  auto config = LeadingConfig();
+  config.settings.Set("matrix_t1_sc", {"0", "1"});
+  config.settings.Set("matrix_t1_mrpc", {"0", "1"});
+  LeadingSetup s(config);
+  const auto* h = s.module->T1TightClusterMatrix();
+  auto feed = [&](unsigned frame, double up, double down) {
+    s.FeedHits(frame, {Hit(0, 760, 0), Hit(1, 760, 0), Hit(4, up, 0), Hit(5, down, 0), Hit(6, 1000, 0)});
+  };
+  feed(1, 748, 780);
+  feed(2, 780, 748);
+  feed(3, 800, 830);
+  feed(4, 830, 800);
+  feed(5, 751, 825);
+  s.FeedHits(6, {Hit(0, 760), Hit(1, 760), Hit(4, 770), Hit(6, 1000)});
+  CHECK_EQ(h->GetEntries(), 0.0);
+  feed(7, 750, 799);
+  feed(8, 829, 780);
+  CHECK_EQ(h->GetEntries(), 2.0);
+  CHECK_EQ(s.module->T1ClusterMatrix()->GetEntries(), 0.0);
+}
+
+void TestT1TightMappingAndReset() {
+  auto config = LeadingConfig();
+  config.detectors.planes[1].nSegments = 24;
+  config.detectors.planes.push_back(e88::Plane{"SC", 1, 0, 43, 2, "LT"});
+  for (int side = 0; side < 2; ++side) {
+    config.channels.channels.push_back(e88::MappedChannel{kFem, 10 + side, 4, 42, side, "SC2last" + std::to_string(side)});
+    config.channels.channels.push_back(e88::MappedChannel{kFem, 12 + side, 1, 23, side, "MRPClast" + std::to_string(side)});
+    config.channels.channels.push_back(e88::MappedChannel{kFem, 14 + side, 1, 1, side, "MRPCsecond" + std::to_string(side)});
+  }
+  config.channels.byAddress.clear();
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup s(config);
+  const auto* h = s.module->T1TightClusterMatrix();
+  CHECK_EQ(h->GetNbinsX(), 44);
+  CHECK_EQ(h->GetNbinsY(), 12);
+  const std::vector<std::uint64_t> hits = {Hit(0, 755), Hit(1, 765), Hit(2, 760), Hit(3, 760),
+      Hit(10, 755), Hit(11, 765), Hit(4, 770), Hit(5, 780), Hit(4, 790), Hit(5, 800),
+      Hit(12, 770), Hit(13, 780), Hit(14, 770), Hit(15, 780), Hit(6, 1000), Hit(6, 1010)};
+  s.FeedHits(1, hits);
+  CHECK_EQ(h->GetEntries(), 8.0);
+  for (int x : {0, 43}) for (int y : {0, 11}) CHECK_EQ(At(h, x, y), 2.0);
+  CHECK_EQ(At(h, 22, 0), 0.0);
+  s.engine.Update();
+  TMemFile output("tight-matrix.root", "RECREATE");
+  s.registry.Write(&output);
+  CHECK(output.Get<TH2D>("DAQ/analysis/t1_sc_mrpc_cluster_tight"));
+  auto* canvas = output.Get<TCanvas>("DAQ/analysis/t1_sc_mrpc_cluster_tight_canvas");
+  CHECK(canvas);
+  if (canvas) {
+    auto* saved = dynamic_cast<TH2D*>(canvas->GetPrimitive("t1_sc_mrpc_cluster_tight"));
+    CHECK(saved);
+    if (saved) CHECK_EQ(saved->GetEntries(), 8.0);
+  }
+  s.engine.Reset();
+  CHECK_EQ(h->GetEntries(), 0.0);
+  s.FeedHits(2, hits);
+  CHECK_EQ(h->GetEntries(), 8.0);
+  s.engine.BeginRun({2});
+  CHECK_EQ(h->GetEntries(), 0.0);
+}
+
+void TestT1TightFrames() {
+  auto config = LeadingConfig();
+  config.channels.channels[6].femId = kReceiver;
+  config.channels.byAddress.clear();
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup s(config);
+  const auto* h = s.module->T1TightClusterMatrix();
+  const std::vector<std::uint64_t> tail = {Hit(0, 524048, 0), Hit(1, 524048, 0),
+                                           Hit(4, 524058, 0), Hit(5, 524068, 0)};
+  auto detector = [&](unsigned frame, unsigned triggerFrame, std::uint16_t flags = 0) {
+    s.Feed(frame, {Frame(kFem, ::SubTimeFrame::TDC64H, frame, tail),
+                   Frame(kReceiver, ::SubTimeFrame::TDC64H, triggerFrame, {})}, flags);
+  };
+  auto trigger = [&](unsigned frame) {
+    s.Feed(frame, {Frame(kFem, ::SubTimeFrame::TDC64H, frame, {}),
+                   Frame(kReceiver, ::SubTimeFrame::TDC64H, frame, {Hit(6, 0), Hit(6, 10), Hit(6, 20)})});
+  };
+  detector(10, 10);
+  trigger(11);
+  CHECK_EQ(h->GetEntries(), 2.0);
+  trigger(12);
+  CHECK_EQ(h->GetEntries(), 2.0);
+  detector(20, 19);
+  trigger(21);
+  detector(30, 30, ::TimeFrame::TF_INCOMPLETE);
+  trigger(31);
+  detector(40, 40);
+  trigger(42);
+  detector(50, 50);
+  const std::uint64_t malformed = 0;
+  CHECK(!s.engine.Process(reinterpret_cast<const std::uint8_t*>(&malformed), sizeof(malformed)));
+  trigger(51);
+  CHECK_EQ(h->GetEntries(), 2.0);
+  detector(60, 60);
+  s.engine.Reset();
+  trigger(61);
+  CHECK_EQ(h->GetEntries(), 0.0);
+
+  LeadingSetup wrapped;
+  wrapped.FeedHits(0xFFFFFF, tail);
+  wrapped.FeedHits(0, {Hit(6, 10)});
+  CHECK_EQ(wrapped.module->T1TightClusterMatrix()->GetEntries(), 1.0);
+  wrapped.FeedHits(1, {Hit(0, 524038, 0), Hit(1, 524038, 0), Hit(4, 524048, 0),
+                       Hit(5, 524048, 0), Hit(6, 524278, 0)});
+  CHECK_EQ(wrapped.module->T1TightClusterMatrix()->GetEntries(), 2.0);
+  wrapped.engine.EndRun();
+  CHECK_EQ(wrapped.module->T1TightClusterMatrix()->GetEntries(), 2.0);
+  LeadingSetup sampled(LeadingConfig(), 2);
+  sampled.FeedHits(10, tail);
+  sampled.FeedHits(11, {});
+  sampled.FeedHits(12, {Hit(6, 10)});
+  CHECK_EQ(sampled.module->T1TightClusterMatrix()->GetEntries(), 0.0);
+  config = LeadingConfig();
+  config.channels.channels[6].name = "other_trigger";
+  LeadingSetup missing(config);
+  missing.FeedHits(1, {Hit(0, 760), Hit(1, 760), Hit(4, 770), Hit(5, 770), Hit(6, 1000)});
+  CHECK_EQ(missing.module->T1TightClusterMatrix()->GetEntries(), 0.0);
+}
+
 void TestT1LeadingOptions() {
   e88::ParamOptions options;
   e88::T1LeadingOptions parsed;
@@ -1522,6 +1685,10 @@ int main() {
   TestScMrpcClusterSelection();
   TestScMrpcClusterWindows();
   TestScMrpcClusterFrames();
+  TestT1TightSelection();
+  TestT1TightBothEnds();
+  TestT1TightMappingAndReset();
+  TestT1TightFrames();
   std::system(("rm -rf " + gDir).c_str());
   if (gFailures) {
     std::cerr << gFailures << " check(s) failed\n";

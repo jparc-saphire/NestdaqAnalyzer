@@ -26,6 +26,12 @@ namespace {
 constexpr double kFrameNs = format::kHeartbeatFrameSeconds * 1e9;
 constexpr double kScMrpcHalfWidthNs = 50;
 constexpr double kScMrpcGroupWidthNs = 100;
+constexpr double kTightT1ScMinNs = 220;
+constexpr double kTightT1ScMaxNs = 260;
+constexpr double kTightT1MrpcMinNs = -10;
+constexpr double kTightT1MrpcMaxNs = 700;
+constexpr double kTightMrpcScMinNs = -10;
+constexpr double kTightMrpcScMaxNs = 70;
 
 enum CounterBin {
   kBinT1 = 1,
@@ -512,6 +518,15 @@ void E88Module::Book(monitor::HistRegistry& r) {
     coincidence->SetRightMargin(0.15);
     coincidence->SetBottomMargin(0.13);
     fScMrpcClusterMatrix->Draw("COLZ");
+    fT1TightClusterMatrix = r.Book2D(a, "t1_sc_mrpc_cluster_tight", ";SC cluster;MRPC cluster;T1 counts",
+                                     44, -0.5, 43.5, 12, -0.5, 11.5);
+    fT1TightClusterMatrix->SetStats(false);
+    fT1TightClusterMatrix->SetOption("COLZ");
+    auto* tight = r.BookCanvas(a, "t1_sc_mrpc_cluster_tight_canvas", "Tight T1 cluster matrix");
+    tight->cd();
+    tight->SetRightMargin(0.15);
+    tight->SetBottomMargin(0.13);
+    fT1TightClusterMatrix->Draw("COLZ");
   }
 
   // Records of the B2TT receiver.
@@ -549,6 +564,7 @@ void E88Module::Book(monitor::HistRegistry& r) {
 void E88Module::BeginRun(const monitor::RunInfo&) {
   ClearT1Leading();
   ClearT1ClusterMatrix();
+  ClearT1TightClusterMatrix();
   ClearScMrpcClusterMatrix();
   fCounts = Counts{};
   std::fill(fChannelHits.begin(), fChannelHits.end(), 0);
@@ -614,6 +630,7 @@ void E88Module::Process(const format::TimeFrameView& tf, const monitor::FrameCon
   const auto& planes = fConfig.detectors.planes;
   std::vector<char> used;
   std::array<std::vector<double>, 2> scOrigins;
+  std::vector<TightMrpcPair> tightMrpc;
   for (std::size_t pi = 0; pi < fPlanes.size(); ++pi) {
     auto& s = fPlanes[pi];
     if (s.pairWindow <= 0) continue;
@@ -653,6 +670,10 @@ void E88Module::Process(const format::TimeFrameView& tf, const monitor::FrameCon
         } else if (planes[pi].detector == "MRPC") {
           fMrpcPairs.push_back(0.5 * (ha.t + b[best].t));
           fMrpcCounters.push_back(fPlaneOffset[pi] + seg);
+          const int cluster = fMatrixMrpcClusters[fPlaneOffset[pi] + seg];
+          if (cluster >= 0 && fT1 >= 0)
+            tightMrpc.push_back({fTfStartNs + std::min(ha.t, b[best].t),
+                                 fTfStartNs + std::max(ha.t, b[best].t), cluster});
         }
       }
     }
@@ -675,6 +696,7 @@ void E88Module::Process(const format::TimeFrameView& tf, const monitor::FrameCon
   sortTogether(fMrpcPairs, fMrpcCounters);
   std::sort(fT1Times.begin(), fT1Times.end());
   FillT1ClusterMatrix(tf, ctx);
+  FillT1TightClusterMatrix(tf, ctx, tightMrpc);
   FillScMrpcClusterMatrix(tf, ctx);
   for (auto& origins : scOrigins) std::sort(origins.begin(), origins.end());
   FillDetectorScLeading(scOrigins);
@@ -812,6 +834,78 @@ void E88Module::FillT1ClusterMatrix(const format::TimeFrameView& tf, const monit
   trim(fMatrixMrpcPairs, earliest - fMatrixMrpcWindow[1]);
   fMatrixCanCarry = true;
   fMatrixLastFrame = triggerFrames.last;
+}
+
+void E88Module::ClearT1TightClusterMatrix() {
+  fTightScPairs.clear();
+  fTightMrpcPairs.clear();
+  fTightCanCarry = false;
+}
+
+void E88Module::FillT1TightClusterMatrix(const format::TimeFrameView& tf, const monitor::FrameContext& ctx,
+                                       std::vector<TightMrpcPair>& currentMrpc) {
+  if (!fT1TightClusterMatrix || fT1 < 0) return;
+  const auto& triggerFrames = fLeadingFrames.at(fConfig.channels.channels[fT1].femId);
+  bool aligned = !format::IsIncomplete(*tf.header) && !format::IsTimeout(*tf.header) &&
+                 triggerFrames.seen && triggerFrames.valid;
+  for (auto fem : fMatrixFems) {
+    const auto& frames = fLeadingFrames.at(fem);
+    aligned = aligned && frames.seen && frames.valid &&
+              frames.first == triggerFrames.first && frames.last == triggerFrames.last;
+  }
+  if (!aligned || !ctx.contiguous || !fTightCanCarry || triggerFrames.first != fTightLastFrame + 1)
+    ClearT1TightClusterMatrix();
+  const auto previousSc = fTightScPairs.size();
+  for (std::size_t i = 0; i < fOrigins.size(); ++i) {
+    const int cluster = fMatrixScClusters[fOriginCounters[i]];
+    if (cluster >= 0) fTightScPairs.push_back({fTfStartNs + fOrigins[i], cluster});
+  }
+  std::inplace_merge(fTightScPairs.begin(), fTightScPairs.begin() + previousSc, fTightScPairs.end(),
+                     [](const ClusterPair& a, const ClusterPair& b) { return a.time < b.time; });
+  auto byLeading = [](const TightMrpcPair& a, const TightMrpcPair& b) { return a.early < b.early; };
+  std::sort(currentMrpc.begin(), currentMrpc.end(), byLeading);
+  const auto previousMrpc = fTightMrpcPairs.size();
+  fTightMrpcPairs.insert(fTightMrpcPairs.end(), currentMrpc.begin(), currentMrpc.end());
+  std::inplace_merge(fTightMrpcPairs.begin(), fTightMrpcPairs.begin() + previousMrpc, fTightMrpcPairs.end(), byLeading);
+  for (double relativeT1 : fT1Times) {
+    const double t1 = fTfStartNs + relativeT1;
+    std::bitset<44 * 12> filled;
+    auto sc = std::upper_bound(fTightScPairs.begin(), fTightScPairs.end(), t1 - kTightT1ScMaxNs,
+                               [](double t, const ClusterPair& pair) { return t < pair.time; });
+    for (; sc != fTightScPairs.end() && sc->time <= t1 - kTightT1ScMinNs; ++sc) {
+      auto mrpc = std::lower_bound(fTightMrpcPairs.begin(), fTightMrpcPairs.end(), sc->time + kTightMrpcScMinNs,
+                                   [](const TightMrpcPair& pair, double t) { return pair.early < t; });
+      for (; mrpc != fTightMrpcPairs.end() && mrpc->early < sc->time + kTightMrpcScMaxNs; ++mrpc) {
+        bool accepted = true;
+        for (double leading : {mrpc->early, mrpc->late}) {
+          const double dtT1 = t1 - leading;
+          const double dtSc = leading - sc->time;
+          accepted = accepted && dtT1 >= kTightT1MrpcMinNs && dtT1 < kTightT1MrpcMaxNs &&
+                     dtSc >= kTightMrpcScMinNs && dtSc < kTightMrpcScMaxNs;
+        }
+        if (!accepted) continue;
+        const auto cell = static_cast<std::size_t>(sc->cluster * 12 + mrpc->cluster);
+        if (filled.test(cell)) continue;
+        filled.set(cell);
+        fT1TightClusterMatrix->Fill(sc->cluster, mrpc->cluster);
+      }
+    }
+  }
+  if (!aligned) {
+    ClearT1TightClusterMatrix();
+    return;
+  }
+  // The SC and MRPC relative cuts place both leading times before the trigger
+  const double boundary = static_cast<double>(triggerFrames.last + 1) * kFrameNs;
+  fTightScPairs.erase(fTightScPairs.begin(),
+      std::lower_bound(fTightScPairs.begin(), fTightScPairs.end(), boundary - kTightT1ScMaxNs,
+                       [](const ClusterPair& pair, double t) { return pair.time < t; }));
+  const double earliestMrpc = boundary - kTightT1ScMaxNs + kTightMrpcScMinNs;
+  fTightMrpcPairs.erase(fTightMrpcPairs.begin(),
+      std::lower_bound(fTightMrpcPairs.begin(), fTightMrpcPairs.end(), earliestMrpc,
+                       [](const TightMrpcPair& pair, double t) { return pair.early < t; }));
+  fTightCanCarry = true;
+  fTightLastFrame = triggerFrames.last;
 }
 
 void E88Module::ClearScMrpcClusterMatrix() {
@@ -1284,6 +1378,7 @@ void E88Module::EndRun() {
   ClearT1Leading();
   FinalizeT1ClusterMatrix(std::numeric_limits<double>::infinity());
   ClearT1ClusterMatrix();
+  ClearT1TightClusterMatrix();
   FinalizeScMrpcClusterMatrix(std::numeric_limits<double>::infinity());
   ClearScMrpcClusterMatrix();
 }

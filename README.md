@@ -336,6 +336,29 @@ association; pending triggers are finalized with the available pairs at a gap or
 end of run. Reset and a new run discard pending associations. Existing correlation
 histograms retain their original selection and counting rules.
 
+`DAQ/analysis/t1_sc_mrpc_cluster_tight` and `t1_sc_mrpc_cluster_tight_canvas`
+provide a separate 44 by 12 matrix with the following fixed cuts in ns:
+
+- `220 <= T1 - SC pair mean time < 260`.
+- `-10 <= T1 - MRPC leading time < 700` for both ends of a matched MRPC pair.
+- `-10 <= MRPC leading time - SC pair mean time < 70` for both ends of that same pair.
+
+The same T1 and the same SC pair are used for all three conditions. Both MRPC
+leading edges must pass individually; applying the cuts to their average or
+accepting only one end would give a different selection. The existing SC and
+MRPC two-ended coincidence definitions are retained, with no ToT requirement.
+Each cluster combination is counted once per T1. These fixed cuts are independent
+of `matrix_t1_sc` and `matrix_t1_mrpc`, which continue to control the original
+matrix. The SC and MRPC-SC cuts already imply `150 < T1 - MRPC leading < 270` ns,
+so the wider MRPC-T1 cut is explicitly checked but does not reject additional
+pairs with these particular limits.
+
+The tight matrix carries only the required SC and MRPC tails across consecutive
+complete aligned detector and trigger frames. All eligible detector times precede
+the T1, so each T1 is finalized when its frame is processed. Gaps, Reset and new
+runs clear the carry state. The underlying two-ended pairs are still formed
+within a time frame. Existing matrices and histograms retain their selection.
+
 `DAQ/analysis/sc_mrpc_cluster_100ns` and `sc_mrpc_cluster_100ns_canvas` use the same
 44 by 12 cluster axes without requiring T1. They reuse the two-ended SC and MRPC
 pairs and require `-50 <= t(MRPC pair) - t(SC pair) < 50` ns, a total width of
