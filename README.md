@@ -417,6 +417,41 @@ or set it to an empty string to disable the overlay. `--check` validates the
 paths and executable options without starting an analyzer. It also works while
 waiting for the first run file. Use `NDA_REPO` for a different source checkout.
 
+To print a run range as a terminal table, build `nda-t1-rate` and run:
+
+```bash
+cmake --build build --target nda-t1-rate -j4
+bash tools/t1-run-rates.sh 160 172
+```
+
+The endpoints are inclusive. The columns are `Run`, `T1 count`, `Analyzed s`,
+`Rate Hz`, and `Full run`. The wrapper uses the same data and parameter directory
+defaults as the personal launchers; `NDA_DATA_DIR`, `NDA_PARAM_INDEX`, `NDA_REPO`
+and `NDA_T1_RATE_EXE` override them. For a different setup, invoke the executable
+with `--data-dir` and `--param`, or explicit `--detector-def` and `--channel-map`.
+
+Each run selects its own channel map. The scanner reads the original file from
+the beginning, counts leading edges of the channel named `T1`, and skips other
+FEM payloads. It does not construct histograms, apply coincidence or ToT cuts,
+or change existing monitor outputs. Large run files still take time to scan.
+
+`Analyzed s` is the number of valid T1 heartbeat intervals multiplied by
+0.000524288 seconds, including intervals with zero T1 hits. `Rate Hz` is T1
+count divided by this exposure. It is the average over recorded T1 intervals,
+not a spill-on rate or a whole-run wall-clock average when intervals are missing.
+The scanner does not use the old summary `run_seconds` or the time-histogram
+bin contents, so TF ID mode, out-of-order TFs and histogram bin expansion do not
+inflate its time denominator. Existing monitor histograms remain unchanged.
+
+`Full run` is `YES` only when the FileSink header and trailer are present, the
+file is unchanged during the scan, and the T1 heartbeat coverage has no detected
+gaps, duplicates, invalid frames, missing T1 subframes, incomplete TFs or flagged frames. `NO`
+marks a known partial or problematic result; `UNKNOWN` means the stream ended
+without enough completion evidence. Missing files and errors have their own
+rows with `N/A` values. Invalid heartbeat timing, truncated records or duplicate
+heartbeats suppress the rate. Diagnostics go to stderr. Ctrl-C stops after the
+current time frame and marks the scanned prefix as partial.
+
 The E88 module also books `Channels/<IP>/t1_minus_leading/chNN` for every mapped SC, MRPC, REFC and AC channel.
 These are one dimensional distributions of T1 leading time minus the individual channel leading time in ns.
 Every combination in the configured range is counted once, including hits without ToT and hits without an

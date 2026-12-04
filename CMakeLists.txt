@@ -65,6 +65,7 @@ target_compile_options(nda_monitor PRIVATE ${NDA_WARNINGS})
 add_library(nda_e88 STATIC
   experiments/e88/Params.cc
   experiments/e88/MatrixBoundary.cc
+  experiments/e88/T1RateScan.cc
   experiments/e88/E88Module.cc
   experiments/e88/Setup.cc
 )
@@ -79,6 +80,10 @@ add_executable(nda-replay apps/nda-replay.cc)
 target_link_libraries(nda-replay PRIVATE nda_e88)
 target_compile_options(nda-replay PRIVATE ${NDA_WARNINGS})
 install(TARGETS nda-replay RUNTIME DESTINATION bin)
+add_executable(nda-t1-rate apps/nda-t1-rate.cc)
+target_link_libraries(nda-t1-rate PRIVATE nda_e88)
+target_compile_options(nda-t1-rate PRIVATE ${NDA_WARNINGS})
+install(TARGETS nda-t1-rate RUNTIME DESTINATION bin)
 
 # ------------------------------------------------------------------------------
 # FairMQ devices
@@ -157,6 +162,9 @@ if(NDA_BUILD_TESTS)
   add_executable(test_matrix_boundary test/test_matrix_boundary.cc)
   target_link_libraries(test_matrix_boundary PRIVATE nda_e88)
   add_test(NAME matrix_boundary COMMAND test_matrix_boundary)
+  add_executable(test_t1_rate test/test_t1_rate.cc)
+  target_link_libraries(test_t1_rate PRIVATE nda_e88)
+  add_test(NAME t1_rate COMMAND test_t1_rate)
   # Runs the conformance cases of the parameter repository given by the environment variable E88PARAM_DIR
   # (kept outside this repository); skipped when it is not set.
   add_executable(test_e88_conformance test/test_e88_conformance.cc)
@@ -177,6 +185,6 @@ if(NDA_BUILD_TESTS)
     add_test(NAME follow_latest COMMAND ${Python3_EXECUTABLE} -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tools"
              -p "test_follow_latest.py")
   endif()
-  set_target_properties(test_format test_modules test_monitor test_e88 test_matrix_boundary test_e88_conformance PROPERTIES
+  set_target_properties(test_format test_modules test_monitor test_e88 test_matrix_boundary test_t1_rate test_e88_conformance PROPERTIES
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test")
 endif()
