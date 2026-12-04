@@ -6,6 +6,7 @@
 #include <string>
 
 #include "format/Frames.hh"
+#include "format/PulseWidth.hh"
 #include "format/WordStream.hh"
 #include "monitor/Warning.hh"
 
@@ -24,6 +25,8 @@ struct FrameContext {
   bool contiguous = true;
   // How to walk the words of a heartbeat frame (multi-word records). Never null when called by the Engine.
   const format::WordStream* words = nullptr;
+  // Shared only for the current time frame and its configured word stream
+  format::PulseWidthCache* pulses = nullptr;
 };
 
 class Module {

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <unordered_map>
 #include <vector>
 
 #include "format/WordStream.hh"
@@ -60,5 +61,36 @@ inline std::vector<LeadingPulse> ReconstructPulseWidths(const HeartbeatFrameView
   }
   return pulses;
 }
+
+// Create one cache per time frame and keep the input words unchanged until it is destroyed
+class PulseWidthCache {
+ public:
+  explicit PulseWidthCache(const WordStream& stream) : fStream(stream) {}
+
+  const std::vector<LeadingPulse>& Get(const HeartbeatFrameView& hbf, TdcKind kind) {
+    const Key key{hbf.words, hbf.nWords, kind};
+    auto found = fPulses.find(key);
+    if (found != fPulses.end()) return found->second;
+    return fPulses.emplace(key, ReconstructPulseWidths(hbf, kind, fStream)).first->second;
+  }
+
+ private:
+  struct Key {
+    const std::uint64_t* words;
+    std::size_t count;
+    TdcKind kind;
+    bool operator==(const Key& other) const {
+      return words == other.words && count == other.count && kind == other.kind;
+    }
+  };
+  struct Hash {
+    std::size_t operator()(const Key& key) const {
+      return std::hash<const std::uint64_t*>{}(key.words) ^
+             (std::hash<std::size_t>{}(key.count) << 1) ^ (static_cast<std::size_t>(key.kind) << 2);
+    }
+  };
+  const WordStream& fStream;
+  std::unordered_map<Key, std::vector<LeadingPulse>, Hash> fPulses;
+};
 
 }  // namespace nda::format

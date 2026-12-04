@@ -220,7 +220,10 @@ void ChannelModule::Process(const format::TimeFrameView& tf, const monitor::Fram
         }
       });
       if (pairing && frameNumber < 0) Flush(d);
-      for (const auto& pulse : format::ReconstructPulseWidths(hbf, d.kind, stream)) {
+      std::vector<format::LeadingPulse> uncached;
+      const auto& pulses = ctx.pulses ? ctx.pulses->Get(hbf, d.kind) :
+          (uncached = format::ReconstructPulseWidths(hbf, d.kind, stream));
+      for (const auto& pulse : pulses) {
         if (pulse.width > 0) d.tot->Fill(pulse.channel, pulse.width * unit);
       }
     }

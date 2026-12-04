@@ -147,6 +147,9 @@ if(NDA_BUILD_TESTS)
   add_executable(test_modules test/test_modules.cc)
   target_link_libraries(test_modules PRIVATE nda_monitor)
   add_test(NAME modules COMMAND test_modules)
+  add_executable(test_monitor test/test_monitor.cc)
+  target_link_libraries(test_monitor PRIVATE nda_monitor)
+  add_test(NAME monitor COMMAND test_monitor)
   add_executable(test_e88 test/test_e88.cc)
   target_link_libraries(test_e88 PRIVATE nda_e88)
   add_test(NAME e88 COMMAND test_e88)
@@ -166,6 +169,6 @@ if(NDA_BUILD_TESTS)
     add_test(NAME analyzer_dev COMMAND ${Python3_EXECUTABLE} -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tools"
              -p "test_analyzer_dev.py")
   endif()
-  set_target_properties(test_format test_modules test_e88 test_e88_conformance PROPERTIES
+  set_target_properties(test_format test_modules test_monitor test_e88 test_e88_conformance PROPERTIES
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test")
 endif()

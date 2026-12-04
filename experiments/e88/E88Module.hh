@@ -99,6 +99,7 @@ class E88Module : public monitor::Module {
   const TH2D* CorrExcess() const { return fCorrExcess; }
   const TH2D* CorrSignalQuiet() const { return fCorrSignalQuiet; }
   const TH2D* CorrExcessQuiet() const { return fCorrExcessQuiet; }
+  const TH2D* T1ClusterMatrix() const { return fT1ClusterMatrix; }
   const TH1D* T1Leading(std::uint32_t fem, int channel) const;
   const TH2D* TotVsT1Leading(std::uint32_t fem, int channel) const;
   // SC module zero selects SC1 and module one selects SC2
@@ -164,8 +165,15 @@ class E88Module : public monitor::Module {
     std::array<TH1D*, 2> time{};
     std::array<TH2D*, 2> totVsTime{};
   };
+  struct ClusterPair {
+    double time = 0;
+    int cluster = 0;
+  };
 
   void CollectFrame(const format::TimeFrameView& tf, const monitor::FrameContext& ctx);
+  void FillT1ClusterMatrix(const format::TimeFrameView& tf, const monitor::FrameContext& ctx);
+  void FinalizeT1ClusterMatrix(double before);
+  void ClearT1ClusterMatrix();
   void FillT1Leading(const format::TimeFrameView& tf, const monitor::FrameContext& ctx);
   void ClearT1Leading();
   void FillDetectorScLeading(const std::array<std::vector<double>, 2>& origins);
@@ -195,6 +203,15 @@ class E88Module : public monitor::Module {
   std::vector<int> fOriginCounters, fMrpcCounters;
   std::vector<int> fPlaneOffset;  // per plane: first index on its detector's axis
   int fNumScCounters = 0, fNumMrpcCounters = 0;
+  TH2D* fT1ClusterMatrix = nullptr;
+  double fMatrixScWindow[2] = {0, 400};
+  double fMatrixMrpcWindow[2] = {0, 400};
+  std::vector<int> fMatrixScClusters, fMatrixMrpcClusters;
+  std::vector<std::uint32_t> fMatrixFems;
+  std::vector<ClusterPair> fMatrixScPairs, fMatrixMrpcPairs;
+  std::vector<double> fMatrixT1;
+  std::int64_t fMatrixLastFrame = 0;
+  bool fMatrixCanCarry = false;
   std::vector<double> fT1Times;      // same reference
   std::vector<double> fRecordTimes;  // same reference
   std::deque<Pending> fPendingT1;

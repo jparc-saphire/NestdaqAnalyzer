@@ -15,7 +15,9 @@
 #pragma once
 
 #include <memory>
+#include <functional>
 #include <string>
+#include <utility>
 
 #include <TNamed.h>
 #include <THttpServer.h>
@@ -38,6 +40,10 @@ class ControlServer : public THttpServer {
   // Identifier of the current contents of the histograms (the object Control/generation): it changes at every
   // Reset and differs for every start of the program, so a browser can tell that its saved baseline is obsolete.
   const char* Generation() const { return fGeneration.GetTitle(); }
+  // Prepare requested objects in the analysis thread before ROOT serializes them
+  void SetRequestPreparation(std::function<void(const THttpCallArg&)> prepare) {
+    fPrepareRequest = std::move(prepare);
+  }
 
  protected:
   void ProcessRequest(std::shared_ptr<THttpCallArg> arg) override;
@@ -49,6 +55,7 @@ class ControlServer : public THttpServer {
   std::string fGenerationBase;
   unsigned fResets = 0;
   TNamed fGeneration;
+  std::function<void(const THttpCallArg&)> fPrepareRequest;
 };
 
 }  // namespace nda::monitor

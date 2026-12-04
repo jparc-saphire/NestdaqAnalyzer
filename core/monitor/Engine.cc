@@ -68,12 +68,15 @@ bool Engine::Process(const std::uint8_t* data, std::size_t size) {
     fGap = true;
     return false;
   }
+  format::PulseWidthCache pulses(fWords);
   FrameContext ctx;
   ctx.sequence = sequence;
   ctx.contiguous = !fGap;
   ctx.words = &fWords;
+  ctx.pulses = &pulses;
   fGap = false;
   for (auto& m : fModules) m->Process(tf, ctx);
+  fRegistry.InvalidateCanvases();
   ++fProcessed;
   fCounters->Fill(kBinProcessed);
   return true;
@@ -94,7 +97,7 @@ void Engine::Update() {
   }
   for (int i = 0; i < kNumChecks; ++i) fStatus->SetBinContent(i + 1, worst[i]);
   fWarningText->SetTitle(WarningText().c_str());
-  fRegistry.UpdateCanvases();
+  fRegistry.RefreshCanvases();
 }
 
 void Engine::EndRun() {

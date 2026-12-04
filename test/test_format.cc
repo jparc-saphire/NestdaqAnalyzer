@@ -90,6 +90,31 @@ void TestPulseWidths() {
   CHECK_EQ(pulses[0].width, 50u);
 }
 
+void TestPulseWidthCache() {
+  WordStream stream;
+  stream.AddRecordType(0x2b);
+  std::vector<std::uint64_t> words = {
+      ndatest::Leading(1, 0, 100), ndatest::Trailing(1, 140),
+      (std::uint64_t{0x2b} << 58) | (std::uint64_t{3} << 44),
+      ndatest::Leading(2, 0, 100), ndatest::Trailing(2, 200)};
+  const HeartbeatFrameView hbf{words.data(), words.size()};
+  {
+    PulseWidthCache cache(stream);
+    const auto& first = cache.Get(hbf, TdcKind::kHighResolution);
+    CHECK(&first == &cache.Get(hbf, TdcKind::kHighResolution));
+    CHECK_EQ(first.size(), std::size_t{1});
+    CHECK_EQ(first[0].width, 40u);
+    CHECK(cache.Get(hbf, TdcKind::kUnknown).empty());
+    CHECK(&first != &cache.Get(hbf, TdcKind::kLowResolution));
+    const auto& shortened = cache.Get({words.data(), 1}, TdcKind::kHighResolution);
+    CHECK_EQ(shortened[0].width, 0u);
+    CHECK_EQ(first[0].width, 40u);
+  }
+  words[1] = ndatest::Trailing(1, 180);
+  PulseWidthCache next(stream);
+  CHECK_EQ(next.Get(hbf, TdcKind::kHighResolution)[0].width, 80u);
+}
+
 ndatest::Stf MakeStf(std::uint32_t fem, std::uint32_t frame, int nHits) {
   ndatest::Stf s;
   s.femId = fem;
@@ -227,6 +252,7 @@ void TestWordStream() {
 int main() {
   TestWordDecoding();
   TestPulseWidths();
+  TestPulseWidthCache();
   TestParse();
   TestFileReader();
   TestWordStream();

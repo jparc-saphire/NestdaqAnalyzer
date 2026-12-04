@@ -102,6 +102,7 @@ void ControlServer::ProcessRequest(std::shared_ptr<THttpCallArg> arg) {
     arg->SetJsonContent("false");
     return;
   }
+  if (fPrepareRequest) fPrepareRequest(*arg);
   THttpServer::ProcessRequest(arg);
 }
 

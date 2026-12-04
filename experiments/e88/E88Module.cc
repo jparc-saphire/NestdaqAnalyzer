@@ -5,8 +5,10 @@
 #include <TH2D.h>
 
 #include <algorithm>
+#include <bitset>
 #include <cmath>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <tuple>
@@ -170,6 +172,17 @@ void E88Config::ApplySettings() {
 E88Module::E88Module(E88Config config) : fConfig(std::move(config)) {
   std::string error;
   if (!fConfig.t1Leading.Validate(error)) throw std::invalid_argument(error);
+  auto matrixWindow = [&](const char* key, double* range) {
+    const auto* values = fConfig.settings.Get(key);
+    if (values && values->size() != 2) throw std::invalid_argument(std::string(key) + " requires two limits in ns");
+    for (int i = 0; i < 2; ++i)
+      range[i] = values ? fConfig.settings.Number(key, i, std::numeric_limits<double>::quiet_NaN()) : fConfig.t1SearchNs[i];
+    if (!std::isfinite(range[0]) || !std::isfinite(range[1]) || range[0] >= range[1] ||
+        std::fabs(range[0]) >= kFrameNs || std::fabs(range[1]) >= kFrameNs)
+      throw std::invalid_argument(std::string(key) + " requires finite increasing limits with absolute values below 524288 ns");
+  };
+  matrixWindow("matrix_t1_sc", fMatrixScWindow);
+  matrixWindow("matrix_t1_mrpc", fMatrixMrpcWindow);
   const auto& planes = fConfig.detectors.planes;
   fPlanes.resize(planes.size());
   fPlaneOffset.assign(planes.size(), 0);
@@ -187,12 +200,30 @@ E88Module::E88Module(E88Config config) : fConfig(std::move(config)) {
     if (planes[i].nSides == 2 && planes[i].detector == "SC") s.pairWindow = fConfig.scPairWindowNs;
     if (planes[i].nSides == 2 && planes[i].detector == "MRPC") s.pairWindow = fConfig.mrpcPairWindowNs;
   }
+  fMatrixScClusters.assign(fNumScCounters, -1);
+  fMatrixMrpcClusters.assign(fNumMrpcCounters, -1);
+  for (std::size_t i = 0; i < planes.size(); ++i) {
+    const auto& p = planes[i];
+    if (p.nSides != 2 || p.layer != 0) continue;
+    if (p.detector == "SC" && p.module >= 0 && p.module < 2) {
+      for (int seg = 0; seg < std::min(p.nSegments, 43); ++seg)
+        fMatrixScClusters[fPlaneOffset[i] + seg] = p.module * 22 + seg / 2;
+    } else if (p.detector == "MRPC" && p.module == 0) {
+      for (int seg = 0; seg < std::min(p.nSegments, 24); ++seg)
+        fMatrixMrpcClusters[fPlaneOffset[i] + seg] = seg / 2;
+    }
+  }
   for (std::size_t i = 0; i < fConfig.channels.channels.size(); ++i) {
     const auto& channel = fConfig.channels.channels[i];
     if (channel.name == "SC-OR") fScOr = static_cast<int>(i);
     if (channel.name == "MRPC-OR") fMrpcOr = static_cast<int>(i);
     if (channel.name == "T1") fT1 = static_cast<int>(i);
     const auto& detector = planes[channel.plane].detector;
+    const auto& plane = planes[channel.plane];
+    if (plane.nSides == 2 && plane.layer == 0 &&
+        ((detector == "SC" && plane.module >= 0 && plane.module < 2 && channel.segment < 43) ||
+         (detector == "MRPC" && plane.module == 0 && channel.segment < 24)))
+      fMatrixFems.push_back(channel.femId);
     if (detector == "SC" || detector == "MRPC" || detector == "REFC" || detector == "AC") {
       LeadingChannel state;
       state.mapIndex = i;
@@ -216,6 +247,9 @@ E88Module::E88Module(E88Config config) : fConfig(std::move(config)) {
     }
   }
   if (fT1 >= 0) fLeadingFrames.emplace(fConfig.channels.channels[fT1].femId, LeadingFrames{});
+  if (fT1 >= 0) fMatrixFems.push_back(fConfig.channels.channels[fT1].femId);
+  std::sort(fMatrixFems.begin(), fMatrixFems.end());
+  fMatrixFems.erase(std::unique(fMatrixFems.begin(), fMatrixFems.end()), fMatrixFems.end());
   fChannelHits.assign(fConfig.channels.channels.size(), 0);
 }
 
@@ -454,6 +488,16 @@ void E88Module::Book(monitor::HistRegistry& r) {
     fNoisyFactor = fConfig.settings.Number("analysis_noisy_factor", 0, fNoisyFactor);
     fCorrSignalQuiet = book("sc_mrpc_correlation_quiet", "SC and MRPC pairs, signal window, without noisy MRPC strips");
     fCorrExcessQuiet = book("sc_mrpc_correlation_excess_quiet", "SC and MRPC pairs: signal window minus scaled sidebands, without noisy MRPC strips");
+    fT1ClusterMatrix = r.Book2D(a, "t1_sc_mrpc_cluster", ";SC cluster;MRPC cluster;T1 counts",
+                                44, -0.5, 43.5, 12, -0.5, 11.5);
+    fT1ClusterMatrix->SetStats(false);
+    fT1ClusterMatrix->SetOption("COLZ");
+    TVirtualPad::TContext context;
+    auto* canvas = r.BookCanvas(a, "t1_sc_mrpc_cluster_canvas", "T1 cluster matrix");
+    canvas->cd();
+    canvas->SetRightMargin(0.15);
+    canvas->SetBottomMargin(0.13);
+    fT1ClusterMatrix->Draw("COLZ");
   }
 
   // Records of the B2TT receiver.
@@ -490,6 +534,7 @@ void E88Module::Book(monitor::HistRegistry& r) {
 
 void E88Module::BeginRun(const monitor::RunInfo&) {
   ClearT1Leading();
+  ClearT1ClusterMatrix();
   fCounts = Counts{};
   std::fill(fChannelHits.begin(), fChannelHits.end(), 0);
   fFemFrames.clear();
@@ -613,6 +658,8 @@ void E88Module::Process(const format::TimeFrameView& tf, const monitor::FrameCon
   };
   sortTogether(fOrigins, fOriginCounters);
   sortTogether(fMrpcPairs, fMrpcCounters);
+  std::sort(fT1Times.begin(), fT1Times.end());
+  FillT1ClusterMatrix(tf, ctx);
   for (auto& origins : scOrigins) std::sort(origins.begin(), origins.end());
   FillDetectorScLeading(scOrigins);
 
@@ -664,7 +711,6 @@ void E88Module::Process(const format::TimeFrameView& tf, const monitor::FrameCon
   }
 
   // T1 relative to the SC mean times before it.
-  std::sort(fT1Times.begin(), fT1Times.end());
   for (double t1 : fT1Times) {
     auto it = std::lower_bound(fOrigins.begin(), fOrigins.end(), t1 - fConfig.t1SearchNs[1]);
     for (; it != fOrigins.end() && *it <= t1 - fConfig.t1SearchNs[0]; ++it) fT1MinusSc->Fill(t1 - *it);
@@ -674,6 +720,82 @@ void E88Module::Process(const format::TimeFrameView& tf, const monitor::FrameCon
   for (double t1 : fT1Times) AddT1(fTfStartNs + t1);
   for (double tr : fRecordTimes) AddRecord(fTfStartNs + tr);
   FinalizePending(fTfStartNs - (fConfig.b2ttSearchNs[1] - fConfig.b2ttSearchNs[0]) - 2 * kFrameNs);
+}
+
+void E88Module::ClearT1ClusterMatrix() {
+  fMatrixScPairs.clear();
+  fMatrixMrpcPairs.clear();
+  fMatrixT1.clear();
+  fMatrixCanCarry = false;
+}
+
+void E88Module::FinalizeT1ClusterMatrix(double before) {
+  const auto end = std::lower_bound(fMatrixT1.begin(), fMatrixT1.end(), before);
+  for (auto trigger = fMatrixT1.begin(); trigger != end; ++trigger) {
+    auto select = [&](const std::vector<ClusterPair>& pairs, const double* window, auto& mask) {
+      auto pair = std::upper_bound(pairs.begin(), pairs.end(), *trigger - window[1],
+                                   [](double t, const ClusterPair& p) { return t < p.time; });
+      for (; pair != pairs.end() && pair->time <= *trigger - window[0]; ++pair) mask.set(pair->cluster);
+    };
+    std::bitset<44> sc;
+    std::bitset<12> mrpc;
+    select(fMatrixScPairs, fMatrixScWindow, sc);
+    select(fMatrixMrpcPairs, fMatrixMrpcWindow, mrpc);
+    if (sc.none() || mrpc.none()) continue;
+    for (int x = 0; x < 44; ++x) if (sc.test(x))
+      for (int y = 0; y < 12; ++y) if (mrpc.test(y)) fT1ClusterMatrix->Fill(x, y);
+  }
+  fMatrixT1.erase(fMatrixT1.begin(), end);
+}
+
+void E88Module::FillT1ClusterMatrix(const format::TimeFrameView& tf, const monitor::FrameContext& ctx) {
+  if (!fT1ClusterMatrix || fT1 < 0) return;
+  const auto& triggerFrames = fLeadingFrames.at(fConfig.channels.channels[fT1].femId);
+  bool aligned = !format::IsIncomplete(*tf.header) && !format::IsTimeout(*tf.header) &&
+                 triggerFrames.seen && triggerFrames.valid;
+  for (auto fem : fMatrixFems) {
+    const auto& frames = fLeadingFrames.at(fem);
+    aligned = aligned && frames.seen && frames.valid &&
+              frames.first == triggerFrames.first && frames.last == triggerFrames.last;
+  }
+  if (!aligned || !ctx.contiguous || !fMatrixCanCarry || triggerFrames.first != fMatrixLastFrame + 1) {
+    FinalizeT1ClusterMatrix(std::numeric_limits<double>::infinity());
+    ClearT1ClusterMatrix();
+  }
+  // Reuse the existing two ended pairs without decoding or pairing the hits again
+  auto append = [&](const std::vector<double>& times, const std::vector<int>& counters,
+                     const std::vector<int>& clusters, std::vector<ClusterPair>& pairs) {
+    const auto previous = pairs.size();
+    for (std::size_t i = 0; i < times.size(); ++i) {
+      const int cluster = clusters[counters[i]];
+      if (cluster >= 0) pairs.push_back({fTfStartNs + times[i], cluster});
+    }
+    std::inplace_merge(pairs.begin(), pairs.begin() + previous, pairs.end(),
+                       [](const ClusterPair& a, const ClusterPair& b) { return a.time < b.time; });
+  };
+  append(fOrigins, fOriginCounters, fMatrixScClusters, fMatrixScPairs);
+  append(fMrpcPairs, fMrpcCounters, fMatrixMrpcClusters, fMatrixMrpcPairs);
+  const auto previousTriggers = fMatrixT1.size();
+  for (double t : fT1Times) fMatrixT1.push_back(fTfStartNs + t);
+  std::inplace_merge(fMatrixT1.begin(), fMatrixT1.begin() + previousTriggers, fMatrixT1.end());
+  const double boundary = static_cast<double>(triggerFrames.last + 1) * kFrameNs;
+  const double before = aligned ? boundary + std::min(fMatrixScWindow[0], fMatrixMrpcWindow[0]) :
+                                 std::numeric_limits<double>::infinity();
+  FinalizeT1ClusterMatrix(before);
+  if (!aligned) {
+    ClearT1ClusterMatrix();
+    return;
+  }
+  // Keep only pairs that a pending trigger or the next frame can still use
+  const double earliest = fMatrixT1.empty() ? boundary : std::min(boundary, fMatrixT1.front());
+  auto trim = [&](std::vector<ClusterPair>& pairs, double limit) {
+    pairs.erase(pairs.begin(), std::lower_bound(pairs.begin(), pairs.end(), limit,
+                                               [](const ClusterPair& p, double t) { return p.time < t; }));
+  };
+  trim(fMatrixScPairs, earliest - fMatrixScWindow[1]);
+  trim(fMatrixMrpcPairs, earliest - fMatrixMrpcWindow[1]);
+  fMatrixCanCarry = true;
+  fMatrixLastFrame = triggerFrames.last;
 }
 
 void E88Module::CollectFrame(const format::TimeFrameView& tf, const monitor::FrameContext& ctx) {
@@ -715,7 +837,10 @@ void E88Module::CollectFrame(const format::TimeFrameView& tf, const monitor::Fra
       ++fFemFrames[fem];
       const double frameStart = static_cast<double>(SignedFrameDiff(frame, tfFrame)) * kFrameNs;
       std::vector<std::uint32_t> widths(hbf.nWords, 0);
-      for (const auto& pulse : format::ReconstructPulseWidths(hbf, kind, stream)) {
+      std::vector<format::LeadingPulse> uncached;
+      const auto& pulses = ctx.pulses ? ctx.pulses->Get(hbf, kind) :
+          (uncached = format::ReconstructPulseWidths(hbf, kind, stream));
+      for (const auto& pulse : pulses) {
         if (pulse.width > 0) widths[pulse.startWordIndex] = pulse.width;
       }
       std::size_t wordIndex = 0;
@@ -1072,6 +1197,8 @@ void E88Module::AnalyseNoise(std::size_t second) {
 void E88Module::EndRun() {
   FinalizePending(1e300);
   ClearT1Leading();
+  FinalizeT1ClusterMatrix(std::numeric_limits<double>::infinity());
+  ClearT1ClusterMatrix();
 }
 
 void E88Module::Update() {

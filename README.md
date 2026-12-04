@@ -278,6 +278,45 @@ record payloads are excluded. `leading,
 ToT = 0` is a subset of leading words with a zero encoded ToT field, not a count of
 failed ToT reconstruction. Throttling counts do not change the ToT veto above.
 
+Pulse widths are reconstructed lazily once per heartbeat frame and TDC kind during
+each processed time frame, then shared by the generic channel and E88 modules.
+The cache is discarded before processing the next time frame, including when the
+reader reuses its input buffer. Pair diagnostics and histogram definitions are unchanged.
+
+Overview canvases are painted when requested through the monitor HTTP server.
+Analysis updates mark their contents as changed without painting every canvas.
+Repeated requests reuse the painted layout until the contents change, and batch
+requests prepare the requested canvases too. Reset invalidates the layouts, and
+writing a ROOT file explicitly updates all canvases so saved plots remain current.
+A plain THttpServer without the monitor request hook retains periodic canvas updates.
+
+`DAQ/analysis/t1_sc_mrpc_cluster` is a separate matrix of two-ended SC and MRPC
+pairs associated with each T1. Its overview is `t1_sc_mrpc_cluster_canvas`.
+The X axis has 44 clusters: SC1 segments 0 and 1 share cluster 0, segments 2 and 3
+share cluster 1, through segment 42 alone in cluster 21; SC2 uses the same local
+grouping in clusters 22 through 43. SC1 and SC2 with the same segment ID occupy
+separate halves of this axis. The Y axis has 12 clusters, four each for MRPC0,
+MRPC1 and MRPC2, with adjacent strips paired in increasing order. A cluster is
+active when either constituent segment has a valid two-ended pair.
+
+The existing `sc_pair_window` and `mrpc_pair_window` define the two-ended pairs.
+Settings `matrix_t1_sc` and `matrix_t1_mrpc` each take two limits in ns for
+`T1 - pair mean time`, with the lower limit included and the upper limit excluded.
+Each defaults to `t1_search`, normally `0 400`. These are association windows,
+not a calibrated identification of which hardware input caused the trigger.
+There is no ToT cut, SC-MRPC signal-window cut, noisy-strip removal or acceptance
+mask on this matrix. Each active SC-MRPC cluster combination is counted once per
+T1, even when several hits or both constituent segments contribute. One T1 can
+fill several distinct cells, so the matrix integral need not equal the T1 count.
+
+The matrix reuses the existing two-ended pairs, which are formed within one time
+frame. Association of those pairs with T1 also spans consecutive time frames
+when the mapped detector and T1 boards have aligned complete heartbeat coverage.
+Only the required time-window tails are retained. Gaps prevent cross-frame
+association; pending triggers are finalized with the available pairs at a gap or
+end of run. Reset and a new run discard pending associations. Existing correlation
+histograms retain their original selection and counting rules.
+
 The E88 module also books `Channels/<IP>/t1_minus_leading/chNN` for every mapped SC, MRPC, REFC and AC channel.
 These are one dimensional distributions of T1 leading time minus the individual channel leading time in ns.
 Every combination in the configured range is counted once, including hits without ToT and hits without an
