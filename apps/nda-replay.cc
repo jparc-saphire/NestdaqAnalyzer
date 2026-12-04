@@ -36,6 +36,17 @@ namespace {
 std::atomic<bool> gStop{false};
 void OnSignal(int) { gStop = true; }
 
+// Ends the program without running the destructors when a web server exists. The requests of the page are answered
+// by the thread that calls ProcessEvents; when the server is destroyed (while that thread is no longer serving), the
+// threads of the web server wait for requests only that thread could answer, so destroying the server with a page
+// open never returns. All results are written by then and the output streams are flushed here.
+int Leave(bool hasServer, int status) {
+  if (!hasServer) return status;
+  std::cout.flush();
+  std::cerr.flush();
+  std::_Exit(status);
+}
+
 // Exit status after the Restart button: whoever started the program starts it again.
 constexpr int kRestartStatus = 75;
 
@@ -401,7 +412,7 @@ int main(int argc, char** argv) {
   if (!args.summaryJson.empty()) WriteSummary(args.summaryJson, reader.Info(), engine, *daqPtr, *channelsPtr, args.recordTypes,
                  e88Enabled ? &params : nullptr);
 
-  if (restart) return kRestartStatus;
+  if (restart) return Leave(server != nullptr, kRestartStatus);
   if (server && args.keepAlive) {
     std::cout << "nda-replay: serving histograms, stop with Ctrl-C\n";
     gStop = false;
@@ -409,7 +420,7 @@ int main(int argc, char** argv) {
       control();
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
-    if (restart) return kRestartStatus;
+    if (restart) return Leave(true, kRestartStatus);
   }
-  return status;
+  return Leave(server != nullptr, status);
 }
