@@ -408,6 +408,15 @@ NDA_MATRIX2D_FILE=/e88/u/e88daq/work/e88daq/hul/mtx/param/v2/matrix2d_1bin.txt \
 For `tools/analyzer-dev.py run`, pass `--matrix2d-file FILE` after its `--`
 separator. The FairMQ monitor accepts the same `--matrix2d-file` option.
 
+`tools/follow-latest.sh` follows the newest nonempty run file and starts a new
+analyzer when the latest file changes. It retains the server launcher defaults,
+including source directory `/e88/u/aswe11/e88nestdaq` and port 8091. It enables
+the above server matrix file by default and passes the boundary option to every
+run and browser-requested restart. Override the file with `NDA_MATRIX2D_FILE`,
+or set it to an empty string to disable the overlay. `--check` validates the
+paths and executable options without starting an analyzer. It also works while
+waiting for the first run file. Use `NDA_REPO` for a different source checkout.
+
 The E88 module also books `Channels/<IP>/t1_minus_leading/chNN` for every mapped SC, MRPC, REFC and AC channel.
 These are one dimensional distributions of T1 leading time minus the individual channel leading time in ns.
 Every combination in the configured range is counted once, including hits without ToT and hits without an
