@@ -1,7 +1,6 @@
 #include "e88/Setup.hh"
 
 #include <sstream>
-#include <stdexcept>
 
 #include "util/Sha256.hh"
 
@@ -18,33 +17,6 @@ bool Record(LoadReport& report, const std::string& kind, const std::string& path
 
 }  // namespace
 
-bool ParseT1LeadingOptions(const ParamOptions& options, T1LeadingOptions& out, std::string& error) {
-  auto number = [](const std::string& text) {
-    std::size_t used = 0;
-    const double value = std::stod(text, &used);
-    if (used != text.size()) throw std::invalid_argument("trailing characters");
-    return value;
-  };
-  auto range = [&](const std::string& text, double& lo, double& hi) {
-    const auto colon = text.find(':');
-    if (colon == std::string::npos) throw std::invalid_argument("missing colon");
-    lo = number(text.substr(0, colon));
-    hi = number(text.substr(colon + 1));
-  };
-  try {
-    T1LeadingOptions parsed;
-    range(options.t1ScRange, parsed.scMinNs, parsed.scMaxNs);
-    range(options.t1MrpcRange, parsed.mrpcMinNs, parsed.mrpcMaxNs);
-    parsed.binNs = number(options.t1BinNs);
-    if (!parsed.Validate(error)) return false;
-    out = parsed;
-    return true;
-  } catch (const std::exception&) {
-    error = "invalid T1 leading options: use --t1-sc-range MIN:MAX, --t1-mrpc-range MIN:MAX and --t1-bin-ns WIDTH";
-    return false;
-  }
-}
-
 std::string LoadReport::Text() const {
   std::ostringstream os;
   os << "run " << run << "\n";
@@ -52,7 +24,6 @@ std::string LoadReport::Text() const {
   for (const auto& f : files) os << "file " << f.kind << " " << f.path << " sha256 " << f.sha256 << "\n";
   os << "unassigned_rows " << unassigned << "\n";
   for (const auto& w : warnings) os << "warning " << w << "\n";
-  os << t1LeadingOptions;
   return os.str();
 }
 
@@ -91,8 +62,6 @@ bool LoadConfig(const ParamOptions& options, std::uint64_t run, E88Config& confi
     for (const auto& w : config.settings.warnings) report.warnings.push_back("settings: " + w);
   }
   config.ApplySettings();
-  if (!ParseT1LeadingOptions(options, config.t1Leading, error)) return false;
-  report.t1LeadingOptions = config.t1Leading.Text();
   return true;
 }
 

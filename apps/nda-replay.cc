@@ -36,17 +36,6 @@ namespace {
 std::atomic<bool> gStop{false};
 void OnSignal(int) { gStop = true; }
 
-// Ends the program without running the destructors when a web server exists. The requests of the page are answered
-// by the thread that calls ProcessEvents; when the server is destroyed (while that thread is no longer serving), the
-// threads of the web server wait for requests only that thread could answer, so destroying the server with a page
-// open never returns. All results are written by then and the output streams are flushed here.
-int Leave(bool hasServer, int status) {
-  if (!hasServer) return status;
-  std::cout.flush();
-  std::cerr.flush();
-  std::_Exit(status);
-}
-
 // Exit status after the Restart button: whoever started the program starts it again.
 constexpr int kRestartStatus = 75;
 
@@ -88,15 +77,12 @@ void Usage() {
                "  --record-type T       6-bit word type that starts a multi-word record (word count in [49:44]);\n"
                "                        may be repeated\n"
                "  --quiet               do not print warnings while running\n"
-               "E88 monitor (requires parameter files):\n"
+               "E88 monitor (enabled by any of these):\n"
                "  --param INDEX         parameter index (param_index v1), files chosen by the run number\n"
                "  --detector-def FILE   detector definition (detector_def v1), overrides the index\n"
                "  --channel-map FILE    channel map (channel_map v1), overrides the index\n"
                "  --settings FILE       settings (settings v1), overrides the index; b2tt_data_type is\n"
                "                        registered as a record type\n"
-               "  --t1-sc-range MIN:MAX  per channel T1 minus SC leading time [ns] (default -1000:1000)\n"
-               "  --t1-mrpc-range MIN:MAX  per channel T1 minus MRPC leading time [ns] (default -1000:1000)\n"
-               "  --t1-bin-ns WIDTH      bin width for both ranges [ns] (default 1)\n"
                "  --e88-allow-unassigned  skip channel-map rows with '-' in fem_ip and ch (cabling not fixed yet)\n"
                "                        instead of failing; the number of skipped rows is reported\n"
                "The parameter files used (path and SHA-256) are printed and written to the summary JSON\n"
@@ -165,12 +151,6 @@ bool ParseArgs(int argc, char** argv, Args& a) {
       if (!value(a.e88.channelMap)) return false;
     } else if (k == "--settings") {
       if (!value(a.e88.settings)) return false;
-    } else if (k == "--t1-sc-range") {
-      if (!value(a.e88.t1ScRange)) return false;
-    } else if (k == "--t1-mrpc-range") {
-      if (!value(a.e88.t1MrpcRange)) return false;
-    } else if (k == "--t1-bin-ns") {
-      if (!value(a.e88.t1BinNs)) return false;
     } else if (k == "--e88-allow-unassigned") {
       a.e88.allowUnassigned = true;
     } else if (k == "--expect-fem") {
@@ -318,13 +298,9 @@ int main(int argc, char** argv) {
   // Serves HTTP and acts on the buttons, also while waiting for data in follow mode.
   nda::monitor::Engine* enginePtr = nullptr;
   bool restart = false;
-  // The page is served from this thread: while data waits, the histograms are served at a pace that leaves the
-  // analysis most of the time (see ControlServer::SetPaced); while waiting for data or after the end, at once.
-  auto control = [&](bool always) {
+  auto control = [&]() {
     if (!server) return;
-    server->SetPaced(!always);
     gSystem->ProcessEvents();
-    server->ServeDeferred();
     if (server->TakeReset() && enginePtr) {
       enginePtr->Reset();
       enginePtr->Update();
@@ -336,7 +312,7 @@ int main(int argc, char** argv) {
       gStop = true;
     }
   };
-  reader.SetWaitCallback([&control]() { control(true); });
+  reader.SetWaitCallback(control);
   std::string error;
   if (!reader.Open(args.input, error)) {
     std::cerr << "nda-replay: " << error << "\n";
@@ -392,7 +368,7 @@ int main(int argc, char** argv) {
     if (!engine.Process(reinterpret_cast<const std::uint8_t*>(buffer.data()), size)) {
       std::cerr << "nda-replay: malformed time frame: " << engine.LastError() << "\n";
     }
-    control(false);
+    control();
     if (std::chrono::duration<double>(Clock::now() - lastUpdate).count() >= args.updateSeconds) {
       engine.Update();
       lastUpdate = Clock::now();
@@ -425,15 +401,15 @@ int main(int argc, char** argv) {
   if (!args.summaryJson.empty()) WriteSummary(args.summaryJson, reader.Info(), engine, *daqPtr, *channelsPtr, args.recordTypes,
                  e88Enabled ? &params : nullptr);
 
-  if (restart) return Leave(server != nullptr, kRestartStatus);
+  if (restart) return kRestartStatus;
   if (server && args.keepAlive) {
     std::cout << "nda-replay: serving histograms, stop with Ctrl-C\n";
     gStop = false;
     while (!gStop) {
-      control(true);
+      control();
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
-    if (restart) return Leave(true, kRestartStatus);
+    if (restart) return kRestartStatus;
   }
-  return Leave(server != nullptr, status);
+  return status;
 }

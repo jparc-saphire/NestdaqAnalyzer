@@ -14,13 +14,10 @@
 // accumulated counts (rates, status) are marked with the item field _nda_instant and are never changed by it.
 #pragma once
 
-#include <chrono>
-#include <deque>
 #include <memory>
 #include <string>
 
 #include <TNamed.h>
-#include <THttpCallArg.h>
 #include <THttpServer.h>
 
 namespace nda::monitor {
@@ -42,15 +39,6 @@ class ControlServer : public THttpServer {
   // Reset and differs for every start of the program, so a browser can tell that its saved baseline is obsolete.
   const char* Generation() const { return fGeneration.GetTitle(); }
 
-  // The page is served by the thread that calls ProcessEvents, so every histogram a browser asks for takes time from
-  // the analysis (a page with large histograms, or several browsers, can keep that thread busy and the analysis
-  // hardly advances). While paced, the histograms are served one at a time and at most about `share` of the time
-  // (0 < share <= 1); the other requests wait, they are not refused, and none waits longer than kMaxWait (so a page
-  // with many histograms still updates, a little slower). Not paced (waiting for data, or after the analysis
-  // ended): every request is served at once. The program calls ServeDeferred() in its loop.
-  void SetPaced(bool paced, double share = 0.5);
-  void ServeDeferred();
-
  protected:
   void ProcessRequest(std::shared_ptr<THttpCallArg> arg) override;
 
@@ -61,16 +49,6 @@ class ControlServer : public THttpServer {
   std::string fGenerationBase;
   unsigned fResets = 0;
   TNamed fGeneration;
-  bool fPaced = false;
-  double fShare = 0.5;
-  std::chrono::steady_clock::time_point fNextServe{};
-  struct Waiting {
-    std::shared_ptr<THttpCallArg> arg;
-    std::chrono::steady_clock::time_point since;
-  };
-  std::deque<Waiting> fDeferred;
-
-  void Serve(const std::shared_ptr<THttpCallArg>& arg);
 };
 
 }  // namespace nda::monitor

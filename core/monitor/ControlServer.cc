@@ -26,9 +26,6 @@ constexpr const char* kResetBrowserIcon =
 constexpr const char* kClearBrowserIcon =
     "button;data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22%3E%3Crect x=%221.5%22 y=%222.5%22 width=%2221%22 height=%2219%22 rx=%222%22 fill=%22none%22 stroke=%22%23888%22 stroke-width=%222%22/%3E%3Crect x=%225%22 y=%2213%22 width=%224%22 height=%226%22 fill=%22%23888%22/%3E%3Crect x=%2211%22 y=%228%22 width=%224%22 height=%2211%22 fill=%22%23888%22/%3E%3Crect x=%2217%22 y=%2211%22 width=%223%22 height=%228%22 fill=%22%23888%22/%3E%3Cpath d=%22M3 21L21 3%22 stroke=%22%2306c%22 stroke-width=%222.5%22 stroke-dasharray=%222 2%22/%3E%3C/svg%3E";
 
-// The longest a request is kept back while the analysis runs.
-constexpr std::chrono::milliseconds kMaxWait{1000};
-
 std::string GenerationId(const std::string& base, unsigned n) { return base + "-" + std::to_string(n); }
 
 }  // namespace
@@ -60,12 +57,7 @@ ControlServer::ControlServer(const char* engine, bool allowRestart)
   }
 }
 
-ControlServer::~ControlServer() {
-  // Answer what is still waiting, so that no thread of the server waits for a reply that never comes.
-  fPaced = false;
-  ServeDeferred();
-  Unregister(&fGeneration);
-}
+ControlServer::~ControlServer() { Unregister(&fGeneration); }
 
 bool ControlServer::TakeReset() {
   const bool r = fReset;
@@ -110,37 +102,7 @@ void ControlServer::ProcessRequest(std::shared_ptr<THttpCallArg> arg) {
     arg->SetJsonContent("false");
     return;
   }
-  if (fPaced && std::chrono::steady_clock::now() < fNextServe) {
-    arg->SetPostponed();
-    if (arg->IsPostponed()) {  // the reply is sent by ServeDeferred()
-      fDeferred.push_back({arg, std::chrono::steady_clock::now()});
-      return;
-    }
-  }
-  Serve(arg);
-}
-
-void ControlServer::Serve(const std::shared_ptr<THttpCallArg>& arg) {
-  const auto before = std::chrono::steady_clock::now();
   THttpServer::ProcessRequest(arg);
-  const auto after = std::chrono::steady_clock::now();
-  fNextServe = after + std::chrono::duration_cast<std::chrono::steady_clock::duration>((after - before) * (1.0 / fShare - 1.0));
-}
-
-void ControlServer::SetPaced(bool paced, double share) {
-  fPaced = paced;
-  if (share > 0 && share <= 1) fShare = share;
-}
-
-void ControlServer::ServeDeferred() {
-  while (!fDeferred.empty()) {
-    const auto now = std::chrono::steady_clock::now();
-    if (fPaced && now < fNextServe && now - fDeferred.front().since < kMaxWait) break;
-    auto arg = fDeferred.front().arg;
-    fDeferred.pop_front();
-    Serve(arg);
-    arg->NotifyCondition();
-  }
 }
 
 }  // namespace nda::monitor

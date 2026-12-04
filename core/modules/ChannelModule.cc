@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <sstream>
 
-#include "format/PulseWidth.hh"
 #include "monitor/HistRegistry.hh"
 
 namespace nda::modules {
@@ -21,11 +20,7 @@ enum KindBin {
   kBinPairLeadingFirst,
   kBinPairTrailingFirst,
   kBinUnpairedLeading,
-  kBinUnpairedTrailing,
-  kBinThrottlingT1Start,
-  kBinThrottlingT1End,
-  kBinThrottlingT2Start,
-  kBinThrottlingT2End
+  kBinUnpairedTrailing
 };
 
 std::string ChannelList(const std::vector<std::uint32_t>& channels) {
@@ -76,18 +71,15 @@ ChannelModule::FemData& ChannelModule::Get(std::uint32_t femId, std::uint32_t fe
   d->hitPattern = fRegistry->Book1D(folder, "hit_pattern", (label + " leading edges;channel;hits").c_str(), n, 0, n);
   d->rate = fRegistry->Book1D(folder, "rate", (label + " leading edge rate;channel;rate [Hz]").c_str(), n, 0, n);
   fRegistry->MarkInstant(d->rate);
-  d->tot = fRegistry->Book2D(folder, "tot", (label + " ToT;channel;ToT [ns]").c_str(), n, 0, n, fOptions.totBins, -10,
+  d->tot = fRegistry->Book2D(folder, "tot", (label + " ToT;channel;ToT [ns]").c_str(), n, 0, n, fOptions.totBins, 0,
                              totMax);
-  d->rawTot = fRegistry->Book2D(folder, "raw_tot", (label + " raw ToT field;channel;raw ToT [ns]").c_str(),
-                                n, 0, n, fOptions.totBins, -10, totMax);
   d->pairDt = fRegistry->Book2D(folder, "pair_dt",
                                 (label + " trailing - leading of the same channel (words without ToT);channel;trailing - leading [ns]").c_str(), n, 0,
                                 n, fOptions.pairDtBins, fOptions.pairDtMinNs, fOptions.pairDtMaxNs);
   d->time = fRegistry->Book2D(folder, "time_in_frame",
                               (label + " leading edge time in the heartbeat frame;channel;time [#mus]").c_str(), n, 0,
                               n, fOptions.timeBins, 0, frameUs);
-  d->kinds = fRegistry->Book1D(folder, "edge_kinds", (label + " TDC words;;words").c_str(),
-                              kBinThrottlingT2End, 0.5, kBinThrottlingT2End + 0.5);
+  d->kinds = fRegistry->Book1D(folder, "edge_kinds", (label + " TDC words;;words").c_str(), 7, 0.5, 7.5);
   d->kinds->GetXaxis()->SetBinLabel(kBinLeading, "leading");
   d->kinds->GetXaxis()->SetBinLabel(kBinTrailing, "trailing");
   d->kinds->GetXaxis()->SetBinLabel(kBinLeadingWithoutTot, "leading, ToT = 0");
@@ -95,10 +87,6 @@ ChannelModule::FemData& ChannelModule::Get(std::uint32_t femId, std::uint32_t fe
   d->kinds->GetXaxis()->SetBinLabel(kBinPairTrailingFirst, "pair: trailing, leading");
   d->kinds->GetXaxis()->SetBinLabel(kBinUnpairedLeading, "leading, no trailing");
   d->kinds->GetXaxis()->SetBinLabel(kBinUnpairedTrailing, "trailing, no leading");
-  d->kinds->GetXaxis()->SetBinLabel(kBinThrottlingT1Start, "throttling T1 start");
-  d->kinds->GetXaxis()->SetBinLabel(kBinThrottlingT1End, "throttling T1 end");
-  d->kinds->GetXaxis()->SetBinLabel(kBinThrottlingT2Start, "throttling T2 start");
-  d->kinds->GetXaxis()->SetBinLabel(kBinThrottlingT2End, "throttling T2 end");
   fData.push_back(std::move(d));
   return *fData.back();
 }
@@ -148,6 +136,7 @@ void ChannelModule::Pair(FemData& d, std::uint32_t channel, bool leading, std::u
       if (pending == 1) {
         ++d.pairsLeadingFirst;
         d.kinds->Fill(kBinPairLeadingFirst);
+        if (dt > 0) d.tot->Fill(channel, dt);
       } else {
         ++d.pairsTrailingFirst;
         d.kinds->Fill(kBinPairTrailingFirst);
@@ -192,13 +181,6 @@ void ChannelModule::Process(const format::TimeFrameView& tf, const monitor::Fram
           ++d.frames;
           return;
         }
-        switch (head) {
-          case format::kThrottlingT1Start: d.kinds->Fill(kBinThrottlingT1Start); return;
-          case format::kThrottlingT1End: d.kinds->Fill(kBinThrottlingT1End); return;
-          case format::kThrottlingT2Start: d.kinds->Fill(kBinThrottlingT2Start); return;
-          case format::kThrottlingT2End: d.kinds->Fill(kBinThrottlingT2End); return;
-          default: break;
-        }
         if (head != format::kLeading && head != format::kTrailing) return;
         const auto hit = format::DecodeTdc(w, d.kind);
         if (static_cast<int>(hit.channel) >= d.nChannels) return;
@@ -216,13 +198,10 @@ void ChannelModule::Process(const format::TimeFrameView& tf, const monitor::Fram
           d.kinds->Fill(kBinLeadingWithoutTot);
           if (pairing) Pair(d, hit.channel, true, hit.tdc, frameNumber, unit);
         } else {
-          d.rawTot->Fill(hit.channel, hit.tot * unit);
+          d.tot->Fill(hit.channel, hit.tot * unit);
         }
       });
       if (pairing && frameNumber < 0) Flush(d);
-      for (const auto& pulse : format::ReconstructPulseWidths(hbf, d.kind, stream)) {
-        if (pulse.width > 0) d.tot->Fill(pulse.channel, pulse.width * unit);
-      }
     }
   }
 }

@@ -47,9 +47,6 @@ struct OptionKey {
   static constexpr const char* ChannelMap = "e88-channel-map";
   static constexpr const char* Settings = "e88-settings";
   static constexpr const char* AllowUnassigned = "e88-allow-unassigned";
-  static constexpr const char* T1ScRange = "t1-sc-range";
-  static constexpr const char* T1MrpcRange = "t1-mrpc-range";
-  static constexpr const char* T1BinNs = "t1-bin-ns";
 };
 
 class OnlineMonitor : public fair::mq::Device {
@@ -93,9 +90,6 @@ class OnlineMonitor : public fair::mq::Device {
       param.channelMap = fConfig->GetProperty<std::string>(OptionKey::ChannelMap);
       param.settings = fConfig->GetProperty<std::string>(OptionKey::Settings);
       param.allowUnassigned = fConfig->GetProperty<bool>(OptionKey::AllowUnassigned);
-      param.t1ScRange = fConfig->GetProperty<std::string>(OptionKey::T1ScRange);
-      param.t1MrpcRange = fConfig->GetProperty<std::string>(OptionKey::T1MrpcRange);
-      param.t1BinNs = fConfig->GetProperty<std::string>(OptionKey::T1BinNs);
       std::unique_ptr<nda::e88::E88Module> e88;
       if (param.Given()) {
         nda::e88::E88Config config;
@@ -221,9 +215,6 @@ void addCustomOptions(bpo::options_description& options) {
     (OptionKey::DetectorDef, bpo::value<std::string>()->default_value(""), "E88 detector definition, overrides the index")
     (OptionKey::ChannelMap, bpo::value<std::string>()->default_value(""), "E88 channel map, overrides the index")
     (OptionKey::Settings, bpo::value<std::string>()->default_value(""), "E88 settings, overrides the index")
-    (OptionKey::T1ScRange, bpo::value<std::string>()->default_value("-1000:1000"), "T1 minus SC leading time range MIN:MAX in ns")
-    (OptionKey::T1MrpcRange, bpo::value<std::string>()->default_value("-1000:1000"), "T1 minus MRPC leading time range MIN:MAX in ns")
-    (OptionKey::T1BinNs, bpo::value<std::string>()->default_value("1"), "T1 leading histogram bin width in ns")
     (OptionKey::AllowUnassigned, bpo::value<bool>()->default_value(false)->implicit_value(true),
      "Skip E88 channel-map rows with '-' in fem_ip and ch (cabling not fixed yet) instead of failing");
 }

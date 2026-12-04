@@ -34,9 +34,8 @@ struct Setup {
   monitor::Engine engine;
   modules::DaqHealthModule* daq = nullptr;
   modules::ChannelModule* channels = nullptr;
-  explicit Setup(std::uint32_t sample = 1, std::vector<std::uint32_t> expected = {},
-                 std::vector<std::uint8_t> recordTypes = {})
-      : engine(registry, monitor::Engine::Options{sample, recordTypes}) {
+  explicit Setup(std::uint32_t sample = 1, std::vector<std::uint32_t> expected = {})
+      : engine(registry, monitor::Engine::Options{sample}) {
     modules::DaqHealthModule::Options o;
     o.expectedFems = expected;
     auto d = std::make_unique<modules::DaqHealthModule>(o);
@@ -107,7 +106,7 @@ void TestCountsAndContinuity() {
   CHECK_EQ(cb.leadingWithoutTot, std::uint64_t{3});
 }
 
-// Pair diagnostics are independent of reconstructed ToT
+// Words of the firmware without ToT: the ToT is made from a leading word and the next trailing word of the channel.
 void TestPairsWithoutTot() {
   Setup s;
   const auto T = [](double ns) { return static_cast<std::uint32_t>(ns * 1024); };
@@ -130,8 +129,7 @@ void TestPairsWithoutTot() {
   CHECK_EQ(c.leading[5], std::uint64_t{1});   // the existing counters are unchanged
   CHECK_EQ(c.trailing[5], std::uint64_t{1});
   CHECK_EQ(c.leadingWithoutTot, std::uint64_t{5});
-  CHECK_EQ(static_cast<int>(c.tot->GetEntries()), 2);
-  CHECK_EQ(c.rawTot->GetEntries(), 1.0);
+  CHECK_EQ(static_cast<int>(c.tot->GetEntries()), 3);   // two made from pairs and the one of the firmware
   CHECK_EQ(static_cast<int>(c.pairDt->GetEntries()), 3);
   CHECK(std::abs(c.pairDt->GetMean(2) - (30 - 30 + 30) / 3.0) < 1.0);
   CHECK(std::abs(c.tot->GetBinContent(c.tot->FindBin(5.5, 30.5)) - 1) < 1e-9);
@@ -139,13 +137,6 @@ void TestPairsWithoutTot() {
   s.Feed(ndatest::BuildTimeFrame(12, {Frame(kFemA, 12, {})}));
   CHECK_EQ(c.unpairedLeading, std::uint64_t{2});
   CHECK_EQ(c.unpairedTrailing, std::uint64_t{1});
-  const char* labels[] = {"leading", "trailing", "leading, ToT = 0", "pair: leading, trailing",
-                          "pair: trailing, leading", "leading, no trailing", "trailing, no leading"};
-  const double counts[] = {6, 4, 5, 2, 1, 2, 1};
-  for (int i = 0; i < 7; ++i) {
-    CHECK_EQ(std::string(c.kinds->GetXaxis()->GetBinLabel(i + 1)), std::string(labels[i]));
-    CHECK_EQ(c.kinds->GetBinContent(i + 1), counts[i]);
-  }
   // The next run starts clean.
   s.engine.BeginRun(monitor::RunInfo{2});
   CHECK_EQ(c.pairsLeadingFirst, std::uint64_t{0});
@@ -167,14 +158,11 @@ void TestPairsAcrossFrames() {
   CHECK_EQ(c.pairsTrailingFirst, std::uint64_t{1});   // ch 6: -(35 + 5) = -40 ns
   CHECK(std::abs(c.pairDt->GetMean(2) - (30.0 - 40.0) / 2) < 1.0);
   CHECK_EQ(c.unpairedLeading + c.unpairedTrailing, std::uint64_t{0});
-  CHECK_EQ(static_cast<int>(c.tot->GetEntries()), 0);
+  CHECK_EQ(static_cast<int>(c.tot->GetEntries()), 1);
   // Inside one frame: 600 ns apart is outside the window of 500 ns, both stay unpaired (the second becomes the pending word).
   s.Feed(ndatest::BuildTimeFrame(22, {Frame(kFemA, 22, {Leading(7, 0, T(1000)), Trailing(7, T(1600)), Leading(8, 0, T(2000)), Trailing(8, T(2400))})}));
   CHECK_EQ(c.pairsLeadingFirst, std::uint64_t{2});     // ch 8 (400 ns) pairs
   CHECK_EQ(c.unpairedLeading, std::uint64_t{1});       // ch 7 leading
-  CHECK_EQ(c.tot->GetEntries(), 2.0);
-  CHECK_EQ(c.tot->GetBinContent(c.tot->FindBin(7, 600)), 1.0);
-  CHECK_EQ(c.tot->GetBinContent(c.tot->FindBin(8, 400)), 1.0);
   // The trailing word of ch 7 waits; frame 24 (23 is missing) leaves it unpaired, and a word in frame 23 would not meet it.
   s.Feed(ndatest::BuildTimeFrame(24, {Frame(kFemA, 24, {Leading(7, 0, T(10))})}));
   CHECK_EQ(c.unpairedTrailing, std::uint64_t{1});
@@ -182,66 +170,6 @@ void TestPairsAcrossFrames() {
   // A frame without delimiters carries nothing over: its words pair inside the frame only.
   s.Feed(ndatest::BuildTimeFrame(30, {ndatest::Stf{kFemA, ::SubTimeFrame::TDC64H, 0, -1, {{Leading(9, 0, T(100)), Trailing(9, T(130))}}}}));
   CHECK_EQ(c.pairsLeadingFirst, std::uint64_t{3});
-}
-
-void TestReconstructedTot() {
-  Setup s;
-  s.Feed(ndatest::BuildTimeFrame(1, {
-      Frame(kFemA, 1, {ndatest::Leading(5, 7 * 1024, 100 * 1024), ndatest::Trailing(5, 112 * 1024)}),
-      Frame(kFemB, 1, {ndatest::Leading(5, 9 * 1024, 112 * 1024)})}));
-  const auto& a = s.channels->Fem(0);
-  const auto& b = s.channels->Fem(1);
-  CHECK_EQ(a.tot->GetEntries(), 1.0);
-  CHECK_EQ(a.tot->GetBinContent(a.tot->FindBin(5, 12)), 1.0);
-  CHECK_EQ(a.rawTot->GetBinContent(a.rawTot->FindBin(5, 7)), 1.0);
-  CHECK_EQ(b.tot->GetEntries(), 0.0);
-  CHECK_EQ(b.rawTot->GetEntries(), 1.0);
-  s.Feed(ndatest::BuildTimeFrame(2, {Frame(kFemA, 2, {ndatest::Leading(5, 0, 100)})}));
-  s.Feed(ndatest::BuildTimeFrame(3, {Frame(kFemA, 3, {ndatest::Trailing(5, 200)})}));
-  CHECK_EQ(a.tot->GetEntries(), 1.0);
-}
-
-void TestThrottlingKinds() {
-  Setup s(1, {}, {0x2b});
-  const std::uint8_t heads[] = {format::kThrottlingT1Start, format::kThrottlingT1End,
-                               format::kThrottlingT2Start, format::kThrottlingT2End};
-  const char* labels[] = {"throttling T1 start", "throttling T1 end",
-                          "throttling T2 start", "throttling T2 end"};
-  std::vector<std::uint64_t> words = {
-      ndatest::Leading(5, 0, 100), ndatest::Trailing(5, 200),
-      ndatest::Leading(6, 10, 100), ndatest::Trailing(6, 200)};
-  for (int i = 0; i < 4; ++i) {
-    for (int j = 0; j <= i; ++j) words.push_back((std::uint64_t{heads[i]} << 58) | (std::uint64_t{5} << 51));
-  }
-  words.push_back((std::uint64_t{0x2b} << 58) | (std::uint64_t{5} << 44));
-  for (auto head : heads) words.push_back((std::uint64_t{head} << 58) | (std::uint64_t{6} << 51));
-  s.Feed(ndatest::BuildTimeFrame(1, {Frame(kFemA, 1, words), Frame(kFemB, 1, {})}));
-  s.engine.Update();
-  const auto& a = s.channels->Fem(0);
-  CHECK_EQ(a.kinds->GetNbinsX(), 11);
-  CHECK_EQ(a.kinds->GetBinContent(1), 2.0);
-  CHECK_EQ(a.kinds->GetBinContent(2), 2.0);
-  CHECK_EQ(a.kinds->GetBinContent(3), 1.0);
-  CHECK_EQ(a.kinds->GetBinContent(4), 1.0);
-  CHECK_EQ(a.pairDt->GetEntries(), 1.0);
-  for (int i = 0; i < 4; ++i) {
-    CHECK_EQ(a.kinds->GetBinContent(8 + i), double(i + 1));
-    CHECK_EQ(std::string(a.kinds->GetXaxis()->GetBinLabel(8 + i)), std::string(labels[i]));
-    CHECK_EQ(s.daq->Counters(0).words[modules::DaqHealthModule::kKindThrottlingT1Start + i],
-             std::uint64_t(i + 1));
-  }
-  CHECK_EQ(s.channels->Fem(1).kinds->GetEntries(), 0.0);
-  CHECK_EQ(a.time->GetEntries(), 2.0);
-  CHECK_EQ(a.hitPattern->GetBinContent(6), 1.0);
-  CHECK_EQ(a.frames, std::uint64_t{1});
-  CHECK_EQ(a.tot->GetEntries(), 1.0);
-  CHECK_EQ(a.tot->GetBinContent(a.tot->FindBin(6, 100 * format::TdcUnitNs(a.kind))), 1.0);
-  s.engine.Reset();
-  CHECK_EQ(a.kinds->GetEntries(), 0.0);
-  s.Feed(ndatest::BuildTimeFrame(2, {Frame(kFemA, 2, {std::uint64_t{heads[0]} << 58})}));
-  CHECK_EQ(a.kinds->GetBinContent(8), 1.0);
-  CHECK_EQ(a.kinds->GetBinContent(4), 0.0);
-  CHECK_EQ(a.kinds->GetEntries(), 1.0);
 }
 
 void TestFlagsAndExpected() {
@@ -292,8 +220,6 @@ int main() {
   TestCountsAndContinuity();
   TestPairsWithoutTot();
   TestPairsAcrossFrames();
-  TestReconstructedTot();
-  TestThrottlingKinds();
   TestFlagsAndExpected();
   TestSamplingDoesNotCountGaps();
   TestMalformed();

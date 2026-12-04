@@ -1,9 +1,11 @@
 // Generic per-channel monitor (no channel map needed): hit pattern, rate, ToT and time within the
 // heartbeat frame for every (module, channel), with warnings for hot channels and channels that went silent.
-// ToT uses reconstructed widths within one heartbeat frame and rejects throttled channels
-// Raw encoded widths are retained separately for diagnostics
-// Pair diagnostics retain the original window and consecutive frame matching
-// Pair diagnostics never fill the reconstructed ToT histogram
+// With the high-resolution firmware without ToT (leading words with a ToT field of 0 and separate trailing words) the ToT is
+// made here: a leading word and the next trailing word of the same channel in the same heartbeat frame form a pair, and
+// trailing - leading is the ToT. The two words may be in consecutive heartbeat frames (the time of the second word is then
+// counted from the start of the first frame) and in consecutive time frames, but not further apart; a pair must be closer than
+// `pairWindowNs`. A trailing word that comes before the leading word of its pulse (a signal of the opposite polarity without the
+// polarity inversion of the mezzanine) is counted and shown in the signed time difference.
 #pragma once
 
 #include <cstdint>
@@ -48,7 +50,7 @@ class ChannelModule : public monitor::Module {
     std::vector<std::uint64_t> trailing;  // per channel
     std::vector<std::uint64_t> leadingAtLastUpdate;
     std::uint64_t leadingWithoutTot = 0;
-    // Pair diagnostics for words without encoded ToT
+    // Words without ToT (see above): pairs in the order leading, trailing (ToT made) and trailing, leading; words with no partner.
     std::uint64_t pairsLeadingFirst = 0;
     std::uint64_t pairsTrailingFirst = 0;
     std::uint64_t unpairedLeading = 0;
@@ -64,7 +66,6 @@ class ChannelModule : public monitor::Module {
     TH1D* rate = nullptr;
     TH2D* tot = nullptr;
     TH2D* pairDt = nullptr;  // channel vs trailing - leading [ns], signed
-    TH2D* rawTot = nullptr;
     TH2D* time = nullptr;
     TH1D* kinds = nullptr;
   };

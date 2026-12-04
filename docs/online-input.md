@@ -41,9 +41,6 @@ Options:
 | `--e88-param` | (none) | E88 parameter index (enables the E88 monitor) |
 | `--e88-detector-def`, `--e88-channel-map`, `--e88-settings` | (none) | E88 parameter files, override the index |
 | `--e88-allow-unassigned` | off | skip channel-map rows with `-` in `fem_ip` and `ch` instead of failing |
-| `--t1-sc-range` | `-1000:1000` | per channel T1 minus SC leading time range MIN:MAX in ns |
-| `--t1-mrpc-range` | `-1000:1000` | per channel T1 minus MRPC leading time range MIN:MAX in ns |
-| `--t1-bin-ns` | `1` | bin width for both T1 leading ranges in ns |
 
 The E88 parameter files are read once, when the device is initialized, for the run given by
 `--monitor-run-number`. Their paths and SHA-256 are written to the log and, as the TNamed `e88_parameters`,

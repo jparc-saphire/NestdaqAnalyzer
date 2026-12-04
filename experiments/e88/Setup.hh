@@ -14,9 +14,6 @@ struct ParamOptions {
   std::string detectorDef;  // overrides the index
   std::string channelMap;   // overrides the index
   std::string settings;     // overrides the index (optional)
-  std::string t1ScRange = "-1000:1000";
-  std::string t1MrpcRange = "-1000:1000";
-  std::string t1BinNs = "1";
   bool allowUnassigned = false;  // skip channel-map rows with '-' in fem_ip and ch instead of failing
   bool Given() const { return !index.empty() || !detectorDef.empty() || !channelMap.empty() || !settings.empty(); }
 };
@@ -33,7 +30,6 @@ struct LoadReport {
   std::vector<File> files;
   int unassigned = 0;  // channel-map rows skipped as unassigned
   std::vector<std::string> warnings;
-  std::string t1LeadingOptions;
 
   // One "key value" line per item: run, run_series, file <kind> <path> sha256 <hex>, unassigned_rows, warning.
   std::string Text() const;
@@ -42,7 +38,5 @@ struct LoadReport {
 // Returns false with `error` set when a file is missing or malformed.
 bool LoadConfig(const ParamOptions& options, std::uint64_t run, E88Config& config, LoadReport& report,
                 std::string& error);
-
-bool ParseT1LeadingOptions(const ParamOptions& options, T1LeadingOptions& out, std::string& error);
 
 }  // namespace nda::e88
