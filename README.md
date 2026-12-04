@@ -311,12 +311,17 @@ A plain THttpServer without the monitor request hook retains periodic canvas upd
 
 `DAQ/analysis/t1_sc_mrpc_cluster` is a separate matrix of two-ended SC and MRPC
 pairs associated with each T1. Its overview is `t1_sc_mrpc_cluster_canvas`.
-The X axis has 44 clusters: SC1 segments 0 and 1 share cluster 0, segments 2 and 3
-share cluster 1, through segment 42 alone in cluster 21; SC2 uses the same local
-grouping in clusters 22 through 43. SC1 and SC2 with the same segment ID occupy
-separate halves of this axis. The Y axis has 12 clusters, four each for MRPC0,
+The X axis has 22 clusters shared by SC1 and SC2: segment IDs 0 and 1 from either
+detector share cluster 0, IDs 2 and 3 share cluster 1, through ID 42 alone in
+cluster 21. The cluster index is the integer part of `segment ID / 2`, with no
+SC1 or SC2 offset. The Y axis has 12 clusters, four each for MRPC0,
 MRPC1 and MRPC2, with adjacent strips paired in increasing order. A cluster is
-active when either constituent segment has a valid two-ended pair.
+active when either constituent segment in either SC detector has a valid
+two-ended pair. Pairing and time cuts are applied to each detector hit before
+grouping. SC1 and SC2 times are not averaged, and their ends are not paired across
+detectors. Hits from both detectors in the same cluster share the existing
+deduplication rule. The older `sc_mrpc_correlation` plots retain their separate
+SC1 and SC2 counter axes.
 
 The existing `sc_pair_window` and `mrpc_pair_window` define the two-ended pairs.
 Settings `matrix_t1_sc` and `matrix_t1_mrpc` each take two limits in ns for
@@ -337,7 +342,7 @@ end of run. Reset and a new run discard pending associations. Existing correlati
 histograms retain their original selection and counting rules.
 
 `DAQ/analysis/t1_sc_mrpc_cluster_tight` and `t1_sc_mrpc_cluster_tight_canvas`
-provide a separate 44 by 12 matrix with the following fixed cuts in ns:
+provide a separate 22 by 12 matrix with the following fixed cuts in ns:
 
 - `220 <= T1 - SC pair mean time < 260`.
 - `-10 <= T1 - MRPC leading time < 700` for both ends of a matched MRPC pair.
@@ -360,7 +365,7 @@ runs clear the carry state. The underlying two-ended pairs are still formed
 within a time frame. Existing matrices and histograms retain their selection.
 
 `DAQ/analysis/sc_mrpc_cluster_100ns` and `sc_mrpc_cluster_100ns_canvas` use the same
-44 by 12 cluster axes without requiring T1. They reuse the two-ended SC and MRPC
+22 by 12 cluster axes without requiring T1. They reuse the two-ended SC and MRPC
 pairs and require `-50 <= t(MRPC pair) - t(SC pair) < 50` ns, a total width of
 100 ns. Each candidate pair is checked individually before any cluster grouping.
 The first valid combination opens a counting interval at its SC mean time. SC

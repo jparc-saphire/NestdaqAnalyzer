@@ -215,7 +215,7 @@ E88Module::E88Module(E88Config config) : fConfig(std::move(config)) {
     if (p.nSides != 2 || p.layer != 0) continue;
     if (p.detector == "SC" && p.module >= 0 && p.module < 2) {
       for (int seg = 0; seg < std::min(p.nSegments, 43); ++seg)
-        fMatrixScClusters[fPlaneOffset[i] + seg] = p.module * 22 + seg / 2;
+        fMatrixScClusters[fPlaneOffset[i] + seg] = seg / 2;
     } else if (p.detector == "MRPC" && p.module == 0) {
       for (int seg = 0; seg < std::min(p.nSegments, 24); ++seg)
         fMatrixMrpcClusters[fPlaneOffset[i] + seg] = seg / 2;
@@ -500,7 +500,7 @@ void E88Module::Book(monitor::HistRegistry& r) {
     fCorrSignalQuiet = book("sc_mrpc_correlation_quiet", "SC and MRPC pairs, signal window, without noisy MRPC strips");
     fCorrExcessQuiet = book("sc_mrpc_correlation_excess_quiet", "SC and MRPC pairs: signal window minus scaled sidebands, without noisy MRPC strips");
     fT1ClusterMatrix = r.Book2D(a, "t1_sc_mrpc_cluster", ";SC cluster;MRPC cluster;T1 counts",
-                                44, -0.5, 43.5, 12, -0.5, 11.5);
+                                22, -0.5, 21.5, 12, -0.5, 11.5);
     fT1ClusterMatrix->SetStats(false);
     fT1ClusterMatrix->SetOption("COLZ");
     TVirtualPad::TContext context;
@@ -510,7 +510,7 @@ void E88Module::Book(monitor::HistRegistry& r) {
     canvas->SetBottomMargin(0.13);
     fT1ClusterMatrix->Draw("COLZ");
     fScMrpcClusterMatrix = r.Book2D(a, "sc_mrpc_cluster_100ns", ";SC cluster;MRPC cluster;Coincidence windows",
-                                    44, -0.5, 43.5, 12, -0.5, 11.5);
+                                    22, -0.5, 21.5, 12, -0.5, 11.5);
     fScMrpcClusterMatrix->SetStats(false);
     fScMrpcClusterMatrix->SetOption("COLZ");
     auto* coincidence = r.BookCanvas(a, "sc_mrpc_cluster_100ns_canvas", "SC MRPC cluster matrix");
@@ -519,7 +519,7 @@ void E88Module::Book(monitor::HistRegistry& r) {
     coincidence->SetBottomMargin(0.13);
     fScMrpcClusterMatrix->Draw("COLZ");
     fT1TightClusterMatrix = r.Book2D(a, "t1_sc_mrpc_cluster_tight", ";SC cluster;MRPC cluster;T1 counts",
-                                     44, -0.5, 43.5, 12, -0.5, 11.5);
+                                     22, -0.5, 21.5, 12, -0.5, 11.5);
     fT1TightClusterMatrix->SetStats(false);
     fT1TightClusterMatrix->SetOption("COLZ");
     auto* tight = r.BookCanvas(a, "t1_sc_mrpc_cluster_tight_canvas", "Tight T1 cluster matrix");
@@ -775,12 +775,12 @@ void E88Module::FinalizeT1ClusterMatrix(double before) {
                                    [](double t, const ClusterPair& p) { return t < p.time; });
       for (; pair != pairs.end() && pair->time <= *trigger - window[0]; ++pair) mask.set(pair->cluster);
     };
-    std::bitset<44> sc;
+    std::bitset<22> sc;
     std::bitset<12> mrpc;
     select(fMatrixScPairs, fMatrixScWindow, sc);
     select(fMatrixMrpcPairs, fMatrixMrpcWindow, mrpc);
     if (sc.none() || mrpc.none()) continue;
-    for (int x = 0; x < 44; ++x) if (sc.test(x))
+    for (int x = 0; x < 22; ++x) if (sc.test(x))
       for (int y = 0; y < 12; ++y) if (mrpc.test(y)) fT1ClusterMatrix->Fill(x, y);
   }
   fMatrixT1.erase(fMatrixT1.begin(), end);
@@ -869,7 +869,7 @@ void E88Module::FillT1TightClusterMatrix(const format::TimeFrameView& tf, const 
   std::inplace_merge(fTightMrpcPairs.begin(), fTightMrpcPairs.begin() + previousMrpc, fTightMrpcPairs.end(), byLeading);
   for (double relativeT1 : fT1Times) {
     const double t1 = fTfStartNs + relativeT1;
-    std::bitset<44 * 12> filled;
+    std::bitset<22 * 12> filled;
     auto sc = std::upper_bound(fTightScPairs.begin(), fTightScPairs.end(), t1 - kTightT1ScMaxNs,
                                [](double t, const ClusterPair& pair) { return t < pair.time; });
     for (; sc != fTightScPairs.end() && sc->time <= t1 - kTightT1ScMinNs; ++sc) {

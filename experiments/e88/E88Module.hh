@@ -234,7 +234,7 @@ class E88Module : public monitor::Module {
   TH2D* fScMrpcClusterMatrix = nullptr;
   std::vector<std::uint32_t> fCoincidenceFems;
   std::vector<ClusterPair> fCoincidenceScPairs, fCoincidenceMrpcPairs;
-  std::bitset<44 * 12> fCoincidenceSeen;
+  std::bitset<22 * 12> fCoincidenceSeen;
   double fCoincidenceWindowEnd = 0;
   std::int64_t fCoincidenceLastFrame = 0;
   bool fCoincidenceWindowActive = false;

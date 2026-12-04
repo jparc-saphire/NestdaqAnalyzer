@@ -1182,7 +1182,7 @@ void TestT1ClusterMapping() {
   }
   LeadingSetup s(config);
   const auto* h = s.module->T1ClusterMatrix();
-  CHECK_EQ(h->GetNbinsX(), 44);
+  CHECK_EQ(h->GetNbinsX(), 22);
   CHECK_EQ(h->GetNbinsY(), 12);
   std::vector<std::uint64_t> hits = {Hit(6, 1100), Hit(6, 1120)};
   for (int ch : {0, 2, 4, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32}) {
@@ -1191,17 +1191,17 @@ void TestT1ClusterMapping() {
   }
   for (int ch : {0, 1, 4, 5}) hits.push_back(Hit(ch, 1020));
   s.FeedHits(1, hits);
-  CHECK_EQ(h->GetEntries(), 72.0);
-  CHECK_EQ(s.module->ScMrpcClusterMatrix()->GetEntries(), 36.0);
-  for (int x : {0, 1, 20, 21, 22, 43})
+  CHECK_EQ(h->GetEntries(), 48.0);
+  CHECK_EQ(s.module->ScMrpcClusterMatrix()->GetEntries(), 24.0);
+  for (int x : {0, 1, 20, 21})
     for (int y : {0, 3, 4, 7, 8, 11}) {
       CHECK_EQ(At(h, x, y), 2.0);
       CHECK_EQ(At(s.module->ScMrpcClusterMatrix(), x, y), 1.0);
     }
   CHECK_EQ(At(h, 2, 0), 0.0);
-  CHECK_EQ(At(h, 23, 0), 0.0);
+  CHECK_EQ(h->GetXaxis()->GetXmax(), 21.5);
   s.FeedHits(2, {Hit(6, 1100)});
-  CHECK_EQ(h->GetEntries(), 72.0);
+  CHECK_EQ(h->GetEntries(), 48.0);
   s.engine.Update();
   TMemFile output("t1-cluster.root", "RECREATE");
   s.registry.Write(&output);
@@ -1211,12 +1211,12 @@ void TestT1ClusterMapping() {
   if (canvas) {
     auto* saved = dynamic_cast<TH2D*>(canvas->GetPrimitive("t1_sc_mrpc_cluster"));
     CHECK(saved);
-    if (saved) CHECK_EQ(saved->GetEntries(), 72.0);
+    if (saved) CHECK_EQ(saved->GetEntries(), 48.0);
   }
   s.engine.Reset();
   CHECK_EQ(h->GetEntries(), 0.0);
   s.FeedHits(3, hits);
-  CHECK_EQ(h->GetEntries(), 72.0);
+  CHECK_EQ(h->GetEntries(), 48.0);
   s.engine.BeginRun({2});
   CHECK_EQ(h->GetEntries(), 0.0);
 }
@@ -1329,7 +1329,7 @@ void TestScMrpcClusterSelection() {
   config.channels.channels[6].name = "other_trigger";
   LeadingSetup s(config);
   const auto* h = s.module->ScMrpcClusterMatrix();
-  CHECK_EQ(h->GetNbinsX(), 44);
+  CHECK_EQ(h->GetNbinsX(), 22);
   CHECK_EQ(h->GetNbinsY(), 12);
   auto feed = [&](unsigned frame, double mrpc) {
     s.FeedHits(frame, {Hit(0, 1000, 0), Hit(1, 1000, 0), Hit(4, mrpc, 0), Hit(5, mrpc, 0)});
@@ -1530,15 +1530,15 @@ void TestT1TightMappingAndReset() {
   }
   LeadingSetup s(config);
   const auto* h = s.module->T1TightClusterMatrix();
-  CHECK_EQ(h->GetNbinsX(), 44);
+  CHECK_EQ(h->GetNbinsX(), 22);
   CHECK_EQ(h->GetNbinsY(), 12);
   const std::vector<std::uint64_t> hits = {Hit(0, 755), Hit(1, 765), Hit(2, 760), Hit(3, 760),
       Hit(10, 755), Hit(11, 765), Hit(4, 770), Hit(5, 780), Hit(4, 790), Hit(5, 800),
       Hit(12, 770), Hit(13, 780), Hit(14, 770), Hit(15, 780), Hit(6, 1000), Hit(6, 1010)};
   s.FeedHits(1, hits);
   CHECK_EQ(h->GetEntries(), 8.0);
-  for (int x : {0, 43}) for (int y : {0, 11}) CHECK_EQ(At(h, x, y), 2.0);
-  CHECK_EQ(At(h, 22, 0), 0.0);
+  for (int x : {0, 21}) for (int y : {0, 11}) CHECK_EQ(At(h, x, y), 2.0);
+  CHECK_EQ(h->GetXaxis()->GetXmax(), 21.5);
   s.engine.Update();
   TMemFile output("tight-matrix.root", "RECREATE");
   s.registry.Write(&output);
@@ -1556,6 +1556,56 @@ void TestT1TightMappingAndReset() {
   CHECK_EQ(h->GetEntries(), 8.0);
   s.engine.BeginRun({2});
   CHECK_EQ(h->GetEntries(), 0.0);
+}
+
+void TestMergedScClusterSelection() {
+  auto config = LeadingConfig();
+  config.detectors.planes.push_back(e88::Plane{"SC", 1, 0, 2, 2, "LT"});
+  for (int segment = 0; segment < 2; ++segment)
+    for (int side = 0; side < 2; ++side) {
+      const int ch = 10 + segment * 2 + side;
+      config.channels.channels.push_back(e88::MappedChannel{kFem, ch, 4, segment, side,
+                                                            "SC2" + std::to_string(ch)});
+    }
+  config.channels.byAddress.clear();
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup s(config);
+  const auto* t1 = s.module->T1ClusterMatrix();
+  const auto* tight = s.module->T1TightClusterMatrix();
+  const auto* coincidence = s.module->ScMrpcClusterMatrix();
+  auto check = [&](double regular, double selected) {
+    for (const auto* h : {t1, tight, coincidence}) {
+      CHECK_EQ(h->GetNbinsX(), 22);
+      CHECK_EQ(h->GetNbinsY(), 12);
+      const double expected = h == tight ? selected : regular;
+      CHECK_EQ(h->GetEntries(), expected);
+      CHECK_EQ(At(h, 0, 0), expected);
+    }
+  };
+  std::vector<std::uint64_t> hits = {Hit(4, 770), Hit(5, 770), Hit(6, 1000)};
+  for (int ch : {0, 1, 2, 3, 10, 11, 12, 13}) hits.push_back(Hit(ch, 760));
+  s.FeedHits(1, hits);
+  check(1, 1);
+  s.FeedHits(2, {Hit(10, 760), Hit(11, 760), Hit(4, 770), Hit(5, 770), Hit(6, 1000)});
+  check(2, 2);
+  s.FeedHits(3, {Hit(0, 760), Hit(11, 760), Hit(4, 770), Hit(5, 770), Hit(6, 1000)});
+  check(2, 2);
+  s.FeedHits(4, {Hit(0, 720), Hit(1, 720), Hit(10, 800), Hit(11, 800),
+                   Hit(4, 760), Hit(5, 760), Hit(6, 1000)});
+  check(3, 2);
+  s.FeedHits(5, {Hit(0, 720), Hit(1, 720), Hit(10, 760), Hit(11, 760),
+                   Hit(4, 770), Hit(5, 770), Hit(6, 1000)});
+  check(4, 3);
+
+  LeadingSetup across(config);
+  across.FeedHits(10, {Hit(0, 524248), Hit(1, 524248), Hit(4, 524258), Hit(5, 524258)});
+  across.FeedHits(11, {Hit(10, 10), Hit(11, 10), Hit(4, 20), Hit(5, 20),
+                        Hit(10, 110), Hit(11, 110), Hit(4, 120), Hit(5, 120)});
+  CHECK_EQ(across.module->ScMrpcClusterMatrix()->GetEntries(), 2.0);
+  CHECK_EQ(At(across.module->ScMrpcClusterMatrix(), 0, 0), 2.0);
 }
 
 void TestT1TightFrames() {
@@ -1688,6 +1738,7 @@ int main() {
   TestT1TightSelection();
   TestT1TightBothEnds();
   TestT1TightMappingAndReset();
+  TestMergedScClusterSelection();
   TestT1TightFrames();
   std::system(("rm -rf " + gDir).c_str());
   if (gFailures) {
