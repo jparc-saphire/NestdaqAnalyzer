@@ -86,7 +86,7 @@ TCanvas* HistRegistry::BookCanvas(const std::string& folder, const std::string& 
   return result;
 }
 
-void HistRegistry::UpdateCanvases() const {
+void HistRegistry::UpdateCanvases(bool paint) const {
   TVirtualPad::TContext context;
   for (const auto& e : fCanvases) {
     TIter next(e.canvas->GetListOfPrimitives());
@@ -94,7 +94,7 @@ void HistRegistry::UpdateCanvases() const {
       if (auto* pad = dynamic_cast<TVirtualPad*>(object)) pad->Modified();
     }
     e.canvas->Modified();
-    e.canvas->Update();
+    if (paint) e.canvas->Update();
   }
 }
 

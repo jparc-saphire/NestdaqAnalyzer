@@ -94,7 +94,7 @@ void Engine::Update() {
   }
   for (int i = 0; i < kNumChecks; ++i) fStatus->SetBinContent(i + 1, worst[i]);
   fWarningText->SetTitle(WarningText().c_str());
-  fRegistry.UpdateCanvases();
+  fRegistry.UpdateCanvases(false);
 }
 
 void Engine::EndRun() {
