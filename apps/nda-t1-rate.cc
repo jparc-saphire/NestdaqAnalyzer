@@ -51,9 +51,10 @@ std::string Number(double value, int precision) {
 }
 
 void Row(std::ostream& table, unsigned run, const std::string& count, const std::string& seconds,
-         const std::string& rate, const std::string& full) {
+         const std::string& rate, const std::string& complete, const std::string& data = "N/A") {
   table << std::left << std::setw(8) << Label(run) << std::right << std::setw(18) << count
-            << std::setw(16) << seconds << std::setw(16) << rate << "  " << full << std::endl;
+        << std::setw(16) << seconds << std::setw(16) << rate << "  " << std::left << std::setw(11)
+        << complete << data << '\n';
 }
 
 }  // namespace
@@ -110,7 +111,8 @@ int main(int argc, char** argv) {
   std::signal(SIGTERM, Stop);
   std::ostringstream table;
   table << std::left << std::setw(8) << "Run" << std::right << std::setw(18) << "T1 count"
-            << std::setw(16) << "Analyzed s" << std::setw(16) << "Rate Hz" << "  Full run" << std::endl;
+        << std::setw(16) << "Analyzed s" << std::setw(16) << "Rate Hz" << "  " << std::left << std::setw(11)
+        << "File done" << "Data check" << '\n';
   bool failed = false;
   for (unsigned run = first; run <= last && !gStop; ++run) {
     const auto path = dataDir / ("run" + Label(run) + ".dat");
@@ -157,13 +159,15 @@ int main(int argc, char** argv) {
       continue;
     }
     const bool badTiming = result.invalidHeartbeatFrames || result.recordOverruns || result.duplicateFrames;
-    const bool partial = result.changed || result.truncated || result.stopped || result.missingT1Frames ||
-                         result.gapFrames || result.flaggedFrames || result.incompleteFrames || badTiming;
-    const std::string full = partial ? "NO" : result.hasHeader && result.hasTrailer ? "YES" : "UNKNOWN";
+    const bool partial = result.changed || result.truncated || result.stopped;
+    const bool checkData = result.missingT1Frames || result.gapFrames || result.flaggedFrames ||
+                           result.incompleteFrames || badTiming;
+    const std::string complete = partial ? "NO" : result.hasHeader && result.hasTrailer ? "YES" : "UNKNOWN";
     const double seconds = result.ExposureSeconds();
     Row(table, run, std::to_string(result.t1), Number(seconds, 6),
-        seconds > 0 && !badTiming ? Number(static_cast<double>(result.t1) / seconds, 3) : "N/A", full);
-    if (partial || result.outOfOrderFrames || result.flaggedFrames || !result.hasTrailer) {
+        seconds > 0 && !badTiming ? Number(static_cast<double>(result.t1) / seconds, 3) : "N/A",
+        complete, checkData ? "CHECK" : "OK");
+    if (partial || checkData || result.outOfOrderFrames || !result.hasTrailer) {
       std::cerr << "Run " << Label(run) << ": missing_T1=" << result.missingT1Frames
                 << " incomplete_TF=" << result.incompleteFrames
                 << " HB_gaps=" << result.gapFrames << " duplicate_HB=" << result.duplicateFrames
@@ -174,7 +178,7 @@ int main(int argc, char** argv) {
     }
   }
   std::cerr << "Analyzed s = valid T1 heartbeat intervals x 0.000524288 s; missing intervals are excluded.\n"
-               "Full run requires a FileSink trailer and complete T1 heartbeat coverage.\n";
+               "File done = complete unchanged file. Data check CHECK = inspect the diagnostics above.\n";
   std::cout << table.str() << std::flush;
   return gStop ? 130 : failed ? 1 : 0;
 }

@@ -425,7 +425,7 @@ bash tools/t1-run-rates.sh 160 172
 ```
 
 The endpoints are inclusive. The columns are `Run`, `T1 count`, `Analyzed s`,
-`Rate Hz`, and `Full run`. The wrapper uses the same data and parameter directory
+`Rate Hz`, `File done`, and `Data check`. The wrapper uses the same data and parameter directory
 defaults as the personal launchers; `NDA_DATA_DIR`, `NDA_PARAM_INDEX`, `NDA_REPO`
 and `NDA_T1_RATE_EXE` override them. For a different setup, invoke the executable
 with `--data-dir` and `--param`, or explicit `--detector-def` and `--channel-map`.
@@ -443,14 +443,18 @@ The scanner does not use the old summary `run_seconds` or the time-histogram
 bin contents, so TF ID mode, out-of-order TFs and histogram bin expansion do not
 inflate its time denominator. Existing monitor histograms remain unchanged.
 
-`Full run` is `YES` only when the FileSink header and trailer are present, the
-file is unchanged during the scan, and the T1 heartbeat coverage has no detected
-gaps, duplicates, invalid frames, missing T1 subframes, incomplete TFs or flagged frames. `NO`
-marks a known partial or problematic result; `UNKNOWN` means the stream ended
-without enough completion evidence. Missing files and errors have their own
-rows with `N/A` values. Invalid heartbeat timing, truncated records or duplicate
-heartbeats suppress the rate. Diagnostics go to stderr. Ctrl-C stops after the
-current time frame and marks the scanned prefix as partial.
+`File done` is `YES` when the FileSink header and trailer are present and the
+file was read completely without changing during the scan. `NO` marks a file
+that changed, was truncated or was interrupted; `UNKNOWN` means the stream
+ended without enough completion evidence. `Data check` is independent of this:
+`CHECK` marks detected gaps, duplicates, invalid frames, missing T1 subframes,
+incomplete TFs, nonzero heartbeat flags or record overruns. `OK` only means none
+of these conditions was detected in the scanned data. Nonzero flags are reported
+without assuming their hardware meaning. Missing files and errors have their
+own rows with `N/A` values. Invalid heartbeat timing, truncated records or
+duplicate heartbeats suppress the rate. Diagnostics go to stderr; the complete
+table follows on stdout. Ctrl-C stops after the current time frame and prints
+the scanned prefix with `File done NO`.
 
 The E88 module also books `Channels/<IP>/t1_minus_leading/chNN` for every mapped SC, MRPC, REFC and AC channel.
 These are one dimensional distributions of T1 leading time minus the individual channel leading time in ns.
