@@ -14,11 +14,14 @@ struct ParamOptions {
   std::string detectorDef;  // overrides the index
   std::string channelMap;   // overrides the index
   std::string settings;     // overrides the index (optional)
+  std::string matrix2dFile;
   std::string t1ScRange = "-1000:1000";
   std::string t1MrpcRange = "-1000:1000";
   std::string t1BinNs = "1";
   bool allowUnassigned = false;  // skip channel-map rows with '-' in fem_ip and ch instead of failing
-  bool Given() const { return !index.empty() || !detectorDef.empty() || !channelMap.empty() || !settings.empty(); }
+  bool Given() const {
+    return !index.empty() || !detectorDef.empty() || !channelMap.empty() || !settings.empty() || !matrix2dFile.empty();
+  }
 };
 
 // What was read: every file with its SHA-256, and the non-fatal findings. Keep it with the output of the run.

@@ -34,6 +34,7 @@ class FollowRunTests(unittest.TestCase):
                         NDA_DATA_DIR=str(self.data), NDA_PARAM_INDEX=str(self.param),
                         NDA_OUTPUT_BASE=str(self.base / 'results'), NDA_PORT=self.port,
                         NDA_SC_RANGE='-1000:1000', NDA_MRPC_RANGE='-1000:1000', NDA_BIN_NS='1',
+                        NDA_MATRIX2D_FILE='',
                         NDA_TEST_CAPTURE=str(self.capture))
 
     def run_script(self, *args):
@@ -90,6 +91,19 @@ class FollowRunTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Invalid T1 histogram configuration', result.stdout)
         self.assertFalse(self.capture.exists())
+
+    def test_matrix_boundary_file(self):
+        path = self.base / 'matrix boundary.txt'
+        path.write_text('test matrix')
+        self.env['NDA_MATRIX2D_FILE'] = str(path)
+        result = self.run_script('108')
+        self.assertEqual(result.returncode, 0, result.stdout)
+        args = json.loads(self.capture.read_text())
+        self.assertEqual(args[args.index('--matrix2d-file') + 1], str(path))
+        path.unlink()
+        result = self.run_script('108', '--check')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Missing matrix boundary file', result.stdout)
 
 
 if __name__ == '__main__':

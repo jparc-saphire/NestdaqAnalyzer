@@ -3,6 +3,8 @@
 #include <TCanvas.h>
 #include <TH1D.h>
 #include <TH2D.h>
+#include <TLine.h>
+#include <TList.h>
 
 #include <algorithm>
 #include <bitset>
@@ -265,6 +267,7 @@ E88Module::E88Module(E88Config config) : fConfig(std::move(config)) {
 }
 
 void E88Module::Book(monitor::HistRegistry& r) {
+  fRegistry = &r;
   ChannelHistograms t1Histograms, totHistograms;
   fChannelTot.assign(fConfig.channels.channels.size(), nullptr);
   std::map<std::pair<std::uint32_t, int>, std::size_t> ordered;
@@ -559,9 +562,36 @@ void E88Module::Book(monitor::HistRegistry& r) {
   fB2ttFrameOffset = r.Book1D(b, "frame_offset",
                               "Heartbeat frame of the record - frame of the time frame (v2);#Deltaframe;records", 21, -10.5,
                               10.5);
+  DrawMatrixBoundary();
+}
+
+void E88Module::DrawMatrixBoundary() {
+  constexpr unsigned boundaryId = 0x4e444142;
+  const auto segments = BoundarySegments(fConfig.matrixAcceptance);
+  for (auto* hist : {fT1ClusterMatrix, fT1TightClusterMatrix, fScMrpcClusterMatrix}) {
+    if (!hist) continue;
+    auto* functions = hist->GetListOfFunctions();
+    std::vector<TObject*> previous;
+    TIter next(functions);
+    while (auto* object = next())
+      if (object->GetUniqueID() == boundaryId && dynamic_cast<TLine*>(object)) previous.push_back(object);
+    for (auto* object : previous) {
+      functions->Remove(object);
+      delete object;
+    }
+    for (const auto& segment : segments) {
+      auto* line = new TLine(segment[0], segment[1], segment[2], segment[3]);
+      line->SetUniqueID(boundaryId);
+      line->SetLineColor(kOrange + 7);
+      line->SetLineWidth(2);
+      functions->Add(line);
+    }
+  }
+  if (!segments.empty() && fRegistry) fRegistry->RefreshCanvases();
 }
 
 void E88Module::BeginRun(const monitor::RunInfo&) {
+  DrawMatrixBoundary();
   ClearT1Leading();
   ClearT1ClusterMatrix();
   ClearT1TightClusterMatrix();

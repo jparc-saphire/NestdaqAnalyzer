@@ -2,6 +2,8 @@
 #include <TCanvas.h>
 #include <TROOT.h>
 #include <TMemFile.h>
+#include <TLine.h>
+#include <TList.h>
 
 #include <cmath>
 #include <cstdio>
@@ -198,6 +200,36 @@ void TestSha256() {
            std::string("248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"));
   CHECK_EQ(util::Sha256Hex(std::string(1000000, 'a')),
            std::string("cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"));
+}
+
+void TestMatrixBoundaryConfig() {
+  std::string matrix;
+  for (int tof = 0; tof < 28; ++tof) {
+    matrix += "# TOF segment " + std::to_string(tof) + "\n";
+    for (int sch = 0; sch < 64; ++sch) {
+      const bool enabled = (tof == 1 && sch == 1) || (tof == 12 && (sch == 0 || sch == 17 || sch == 22));
+      matrix += "SCH" + std::string(sch < 10 ? "0" : "") + std::to_string(sch) + (enabled ? " 1\n" : " 0\n");
+    }
+  }
+  e88::ParamOptions options;
+  options.index = gDir + "/index.txt";
+  options.matrix2dFile = WriteFile("matrix2d.txt", matrix);
+  e88::E88Config config;
+  e88::LoadReport report;
+  std::string error, sha;
+  CHECK(e88::LoadConfig(options, 50, config, report, error));
+  CHECK_EQ(config.matrixAcceptance.count(), std::size_t{4});
+  for (int cell : {0, 15 * 12 + 11, 16 * 12 + 11, 21 * 12 + 11}) CHECK(config.matrixAcceptance.test(cell));
+  CHECK_EQ(report.files.size(), std::size_t{5});
+  CHECK(util::Sha256File(options.matrix2dFile, sha, error));
+  CHECK(report.Text().find("file matrix2d " + options.matrix2dFile + " sha256 " + sha) != std::string::npos);
+  options.matrix2dFile = WriteFile("matrix2d-bad.txt", "SCH00 1\n");
+  CHECK(!e88::LoadConfig(options, 50, config, report, error));
+  options.matrix2dFile = gDir + "/matrix2d-missing.txt";
+  CHECK(!e88::LoadConfig(options, 50, config, report, error));
+  options.matrix2dFile.clear();
+  CHECK(e88::LoadConfig(options, 50, config, report, error));
+  CHECK(config.matrixAcceptance.none());
 }
 
 void TestRecordDecoding() {
@@ -1608,6 +1640,58 @@ void TestMergedScClusterSelection() {
   CHECK_EQ(At(across.module->ScMrpcClusterMatrix(), 0, 0), 2.0);
 }
 
+void TestMatrixBoundaryResetAndOutput() {
+  auto config = LeadingConfig();
+  config.matrixAcceptance.set(15 * 12 + 11);
+  config.matrixAcceptance.set(16 * 12 + 11);
+  const auto expected = e88::BoundarySegments(config.matrixAcceptance);
+  CHECK_EQ(expected.size(), std::size_t{6});
+  LeadingSetup s(config);
+  auto check = [&](const TH2D* hist) {
+    CHECK(hist);
+    if (!hist) return;
+    std::size_t found = 0;
+    TIter next(hist->GetListOfFunctions());
+    while (auto* object = next()) {
+      auto* line = dynamic_cast<TLine*>(object);
+      if (!line) continue;
+      CHECK(found < expected.size());
+      if (found < expected.size()) {
+        const auto& segment = expected[found];
+        CHECK_EQ(line->GetX1(), segment[0]);
+        CHECK_EQ(line->GetY1(), segment[1]);
+        CHECK_EQ(line->GetX2(), segment[2]);
+        CHECK_EQ(line->GetY2(), segment[3]);
+      }
+      CHECK_EQ(line->GetLineColor(), kOrange + 7);
+      CHECK_EQ(line->GetLineWidth(), 2);
+      ++found;
+    }
+    CHECK_EQ(found, expected.size());
+  };
+  for (int cycle = 0; cycle < 3; ++cycle) {
+    for (const auto* hist : {s.module->T1ClusterMatrix(), s.module->T1TightClusterMatrix(), s.module->ScMrpcClusterMatrix()}) {
+      check(hist);
+      CHECK_EQ(hist->GetEntries(), 0.0);
+    }
+    s.FeedHits(cycle + 1, {Hit(0, 760), Hit(1, 760), Hit(4, 770), Hit(5, 770), Hit(6, 1000)});
+    s.engine.Update();
+    TMemFile output("matrix-boundary.root", "RECREATE");
+    s.registry.Write(&output);
+    for (const char* name : {"t1_sc_mrpc_cluster", "t1_sc_mrpc_cluster_tight", "sc_mrpc_cluster_100ns"}) {
+      const std::string path = std::string("DAQ/analysis/") + name;
+      auto* hist = output.Get<TH2D>(path.c_str());
+      check(hist);
+      if (hist) CHECK_EQ(hist->GetEntries(), 1.0);
+      auto* canvas = output.Get<TCanvas>((path + "_canvas").c_str());
+      CHECK(canvas);
+      if (canvas) check(dynamic_cast<TH2D*>(canvas->GetPrimitive(name)));
+    }
+    if (cycle == 0) s.engine.Reset();
+    else s.engine.BeginRun({2});
+  }
+}
+
 void TestT1TightFrames() {
   auto config = LeadingConfig();
   config.channels.channels[6].femId = kReceiver;
@@ -1710,6 +1794,7 @@ int main() {
   if (!mkdtemp(dir)) return 1;
   gDir = dir;
   TestParams();
+  TestMatrixBoundaryConfig();
   TestSha256();
   TestRecordDecoding();
   TestModule();
@@ -1739,6 +1824,7 @@ int main() {
   TestT1TightBothEnds();
   TestT1TightMappingAndReset();
   TestMergedScClusterSelection();
+  TestMatrixBoundaryResetAndOutput();
   TestT1TightFrames();
   std::system(("rm -rf " + gDir).c_str());
   if (gFailures) {

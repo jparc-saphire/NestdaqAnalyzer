@@ -90,6 +90,18 @@ bool LoadConfig(const ParamOptions& options, std::uint64_t run, E88Config& confi
     if (!Record(report, "settings", files.settings, error)) return false;
     for (const auto& w : config.settings.warnings) report.warnings.push_back("settings: " + w);
   }
+  if (!options.matrix2dFile.empty()) {
+    const std::array<int, kMatrixScClusters> sch = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+                                                   12, 13, 14, 15, 0, 17, 18, 19, 20, 21, 22};
+    const std::array<int, kMatrixMrpcClusters> tof = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    HulMatrix2D matrix;
+    if (!ReadHulMatrix2D(options.matrix2dFile, matrix, error)) return false;
+    if (!ProjectMatrix(matrix, sch, tof, config.matrixAcceptance, error)) {
+      error = options.matrix2dFile + ": " + error;
+      return false;
+    }
+    if (!Record(report, "matrix2d", options.matrix2dFile, error)) return false;
+  }
   config.ApplySettings();
   if (!ParseT1LeadingOptions(options, config.t1Leading, error)) return false;
   report.t1LeadingOptions = config.t1Leading.Text();

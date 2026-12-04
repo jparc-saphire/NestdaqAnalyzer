@@ -384,6 +384,30 @@ a gap or end of run. Reset and new runs clear the interval and pending pairs.
 As with the T1 matrix, the underlying two-ended pairs are formed within each time
 frame. There is no acceptance mask, ToT cut or noisy-strip removal on this matrix.
 
+Use `--matrix2d-file FILE` to overlay the HUL acceptance boundary on all three
+cluster matrices and their canvases. The file is read once at startup and its
+path and SHA-256 are recorded with the other parameters. The overlay consists
+only of orange lines along exposed cell edges, including holes or disconnected
+regions. It does not filter hits or change histogram counts. Reset and a new
+run restore the boundary; no selection text, statistics or legend is added.
+
+The file uses 28 TOF blocks of 64 ordered `SCHnn 0|1` rows. TOF means MRPC and
+SCH means SC. These are HUL input channel labels, already representing clusters;
+they must not be divided by two again. SC clusters 0 through 21 map to SCH
+`1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,0,17,18,19,20,21,22`, and MRPC clusters
+0 through 11 map to TOF `1,2,3,4,5,6,7,8,9,10,11,12`. An enabled cell outside
+these mappings is an error. Without this option no boundary is drawn.
+
+The selected-run launcher accepts the file through `NDA_MATRIX2D_FILE`:
+
+```bash
+NDA_MATRIX2D_FILE=/e88/u/e88daq/work/e88daq/hul/mtx/param/v2/matrix2d_1bin.txt \
+  bash tools/follow-run.sh 108
+```
+
+For `tools/analyzer-dev.py run`, pass `--matrix2d-file FILE` after its `--`
+separator. The FairMQ monitor accepts the same `--matrix2d-file` option.
+
 The E88 module also books `Channels/<IP>/t1_minus_leading/chNN` for every mapped SC, MRPC, REFC and AC channel.
 These are one dimensional distributions of T1 leading time minus the individual channel leading time in ns.
 Every combination in the configured range is counted once, including hits without ToT and hits without an

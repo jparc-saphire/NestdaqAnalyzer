@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "e88/Params.hh"
+#include "e88/MatrixBoundary.hh"
 #include "monitor/Module.hh"
 
 class TH1D;
@@ -40,6 +41,7 @@ struct E88Config {
   DetectorDef detectors;
   ChannelMap channels;
   Settings settings;
+  ClusterMatrixMask matrixAcceptance;
   T1LeadingOptions t1Leading;
   double tdcLsbNs = 1.0 / 1024;            // settings: tdc_lsb_ns (high-resolution TDC)
   int b2ttDataType = -1;                   // settings: b2tt_data_type (-1: no B2TT records)
@@ -185,6 +187,7 @@ class E88Module : public monitor::Module {
   void FillT1TightClusterMatrix(const format::TimeFrameView& tf, const monitor::FrameContext& ctx,
                                 std::vector<TightMrpcPair>& currentMrpc);
   void ClearT1TightClusterMatrix();
+  void DrawMatrixBoundary();
   void FillScMrpcClusterMatrix(const format::TimeFrameView& tf, const monitor::FrameContext& ctx);
   void FinalizeScMrpcClusterMatrix(double through);
   void ClearScMrpcClusterMatrix();
@@ -218,6 +221,7 @@ class E88Module : public monitor::Module {
   std::vector<int> fPlaneOffset;  // per plane: first index on its detector's axis
   int fNumScCounters = 0, fNumMrpcCounters = 0;
   TH2D* fT1ClusterMatrix = nullptr;
+  monitor::HistRegistry* fRegistry = nullptr;
   TH2D* fT1TightClusterMatrix = nullptr;
   std::vector<ClusterPair> fTightScPairs;
   std::vector<TightMrpcPair> fTightMrpcPairs;

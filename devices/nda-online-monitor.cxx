@@ -46,6 +46,7 @@ struct OptionKey {
   static constexpr const char* DetectorDef = "e88-detector-def";
   static constexpr const char* ChannelMap = "e88-channel-map";
   static constexpr const char* Settings = "e88-settings";
+  static constexpr const char* Matrix2dFile = "matrix2d-file";
   static constexpr const char* AllowUnassigned = "e88-allow-unassigned";
   static constexpr const char* T1ScRange = "t1-sc-range";
   static constexpr const char* T1MrpcRange = "t1-mrpc-range";
@@ -92,6 +93,7 @@ class OnlineMonitor : public fair::mq::Device {
       param.detectorDef = fConfig->GetProperty<std::string>(OptionKey::DetectorDef);
       param.channelMap = fConfig->GetProperty<std::string>(OptionKey::ChannelMap);
       param.settings = fConfig->GetProperty<std::string>(OptionKey::Settings);
+      param.matrix2dFile = fConfig->GetProperty<std::string>(OptionKey::Matrix2dFile);
       param.allowUnassigned = fConfig->GetProperty<bool>(OptionKey::AllowUnassigned);
       param.t1ScRange = fConfig->GetProperty<std::string>(OptionKey::T1ScRange);
       param.t1MrpcRange = fConfig->GetProperty<std::string>(OptionKey::T1MrpcRange);
@@ -221,6 +223,7 @@ void addCustomOptions(bpo::options_description& options) {
     (OptionKey::DetectorDef, bpo::value<std::string>()->default_value(""), "E88 detector definition, overrides the index")
     (OptionKey::ChannelMap, bpo::value<std::string>()->default_value(""), "E88 channel map, overrides the index")
     (OptionKey::Settings, bpo::value<std::string>()->default_value(""), "E88 settings, overrides the index")
+    (OptionKey::Matrix2dFile, bpo::value<std::string>()->default_value(""), "HUL matrix boundary file for the cluster matrices")
     (OptionKey::T1ScRange, bpo::value<std::string>()->default_value("-1000:1000"), "T1 minus SC leading time range MIN:MAX in ns")
     (OptionKey::T1MrpcRange, bpo::value<std::string>()->default_value("-1000:1000"), "T1 minus MRPC leading time range MIN:MAX in ns")
     (OptionKey::T1BinNs, bpo::value<std::string>()->default_value("1"), "T1 leading histogram bin width in ns")

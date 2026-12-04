@@ -64,6 +64,7 @@ target_compile_options(nda_monitor PRIVATE ${NDA_WARNINGS})
 # ------------------------------------------------------------------------------
 add_library(nda_e88 STATIC
   experiments/e88/Params.cc
+  experiments/e88/MatrixBoundary.cc
   experiments/e88/E88Module.cc
   experiments/e88/Setup.cc
 )
@@ -153,6 +154,9 @@ if(NDA_BUILD_TESTS)
   add_executable(test_e88 test/test_e88.cc)
   target_link_libraries(test_e88 PRIVATE nda_e88)
   add_test(NAME e88 COMMAND test_e88)
+  add_executable(test_matrix_boundary test/test_matrix_boundary.cc)
+  target_link_libraries(test_matrix_boundary PRIVATE nda_e88)
+  add_test(NAME matrix_boundary COMMAND test_matrix_boundary)
   # Runs the conformance cases of the parameter repository given by the environment variable E88PARAM_DIR
   # (kept outside this repository); skipped when it is not set.
   add_executable(test_e88_conformance test/test_e88_conformance.cc)
@@ -171,6 +175,6 @@ if(NDA_BUILD_TESTS)
     add_test(NAME follow_run COMMAND ${Python3_EXECUTABLE} -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tools"
              -p "test_follow_run.py")
   endif()
-  set_target_properties(test_format test_modules test_monitor test_e88 test_e88_conformance PROPERTIES
+  set_target_properties(test_format test_modules test_monitor test_e88 test_matrix_boundary test_e88_conformance PROPERTIES
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test")
 endif()

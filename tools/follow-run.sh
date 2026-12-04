@@ -20,6 +20,7 @@ Environment overrides:
   NDA_SC_RANGE      T1 leading SC display range, default -1000:1000
   NDA_MRPC_RANGE    T1 leading MRPC display range, default -1000:1000
   NDA_BIN_NS        T1 leading histogram bin width, default 1
+  NDA_MATRIX2D_FILE HUL matrix boundary file, default no overlay
 
 RUN is a decimal number from 0 through 999999. Leading zeros are accepted.
 The check option validates the configuration without starting the analyzer.
@@ -47,12 +48,17 @@ output_base=${NDA_OUTPUT_BASE:-$repo/monitor-output}
 sc_range=${NDA_SC_RANGE:--1000:1000}
 mrpc_range=${NDA_MRPC_RANGE:--1000:1000}
 bin_ns=${NDA_BIN_NS:-1}
+matrix2d_file=${NDA_MATRIX2D_FILE:-}
 driver=$repo/tools/analyzer-dev.py
 session=$output_base/run${run_label}-$(date +%Y%m%d-%H%M%S)-$$
 
 command -v python3 >/dev/null || { printf '%s\n' 'Python 3 is required' >&2; exit 1; }
 [[ -r "$driver" ]] || { printf 'Missing driver: %s\n' "$driver" >&2; exit 1; }
 [[ -r "$param_index" ]] || { printf 'Missing parameter index: %s\n' "$param_index" >&2; exit 1; }
+if [[ -n "$matrix2d_file" && ! -r "$matrix2d_file" ]]; then
+  printf 'Missing matrix boundary file: %s\n' "$matrix2d_file" >&2
+  exit 1
+fi
 
 python3 -B - "$driver" "$exe" "$data_dir" "$param_index" "$session" "$port" "$run" "$sc_range" "$mrpc_range" "$bin_ns" <<'PY'
 import argparse
@@ -89,12 +95,15 @@ PY
 
 printf 'Analyzer: %s\nParameters: %s\nResults: %s\nBrowser: http://127.0.0.1:%s/\n' \
   "$exe" "$param_index" "$session" "$port"
+if [[ -n "$matrix2d_file" ]]; then
+  printf 'Matrix boundary: %s\n' "$matrix2d_file"
+fi
 if [[ ${2:-} == --check ]]; then
   printf '%s\n' 'Configuration check passed'
   exit 0
 fi
 
-exec python3 -B -u "$driver" run \
+run_command=(python3 -B -u "$driver" run \
   --exe "$exe" \
   --data-dir "$data_dir" \
   --run "$run" \
@@ -107,4 +116,8 @@ exec python3 -B -u "$driver" run \
   --t1-mrpc-range "$mrpc_range" \
   --t1-bin-ns "$bin_ns" \
   --update 2 \
-  --poll-ms 500
+  --poll-ms 500)
+if [[ -n "$matrix2d_file" ]]; then
+  run_command+=(--matrix2d-file "$matrix2d_file")
+fi
+exec "${run_command[@]}"

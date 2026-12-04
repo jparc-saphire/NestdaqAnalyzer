@@ -83,6 +83,7 @@ void Usage() {
                "  --channel-map FILE    channel map (channel_map v1), overrides the index\n"
                "  --settings FILE       settings (settings v1), overrides the index; b2tt_data_type is\n"
                "                        registered as a record type\n"
+               "  --matrix2d-file FILE  overlay the HUL matrix boundary on the three cluster matrices\n"
                "  --t1-sc-range MIN:MAX  per channel T1 minus SC leading time [ns] (default -1000:1000)\n"
                "  --t1-mrpc-range MIN:MAX  per channel T1 minus MRPC leading time [ns] (default -1000:1000)\n"
                "  --t1-bin-ns WIDTH      bin width for both ranges [ns] (default 1)\n"
@@ -154,6 +155,8 @@ bool ParseArgs(int argc, char** argv, Args& a) {
       if (!value(a.e88.channelMap)) return false;
     } else if (k == "--settings") {
       if (!value(a.e88.settings)) return false;
+    } else if (k == "--matrix2d-file") {
+      if (!value(a.e88.matrix2dFile)) return false;
     } else if (k == "--t1-sc-range") {
       if (!value(a.e88.t1ScRange)) return false;
     } else if (k == "--t1-mrpc-range") {
