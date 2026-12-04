@@ -36,6 +36,17 @@ namespace {
 std::atomic<bool> gStop{false};
 void OnSignal(int) { gStop = true; }
 
+// Ends the program without running the destructors when a web server exists. The requests of the page are answered
+// by the thread that calls ProcessEvents; when the server is destroyed (while that thread is no longer serving), the
+// threads of the web server wait for requests only that thread could answer, so destroying the server with a page
+// open never returns. All results are written by then and the output streams are flushed here.
+int Leave(bool hasServer, int status) {
+  if (!hasServer) return status;
+  std::cout.flush();
+  std::cerr.flush();
+  std::_Exit(status);
+}
+
 // Exit status after the Restart button: whoever started the program starts it again.
 constexpr int kRestartStatus = 75;
 
@@ -307,9 +318,13 @@ int main(int argc, char** argv) {
   // Serves HTTP and acts on the buttons, also while waiting for data in follow mode.
   nda::monitor::Engine* enginePtr = nullptr;
   bool restart = false;
-  auto control = [&]() {
+  // The page is served from this thread: while data waits, the histograms are served at a pace that leaves the
+  // analysis most of the time (see ControlServer::SetPaced); while waiting for data or after the end, at once.
+  auto control = [&](bool always) {
     if (!server) return;
+    server->SetPaced(!always);
     gSystem->ProcessEvents();
+    server->ServeDeferred();
     if (server->TakeReset() && enginePtr) {
       enginePtr->Reset();
       enginePtr->Update();
@@ -321,7 +336,7 @@ int main(int argc, char** argv) {
       gStop = true;
     }
   };
-  reader.SetWaitCallback(control);
+  reader.SetWaitCallback([&control]() { control(true); });
   std::string error;
   if (!reader.Open(args.input, error)) {
     std::cerr << "nda-replay: " << error << "\n";
@@ -377,7 +392,7 @@ int main(int argc, char** argv) {
     if (!engine.Process(reinterpret_cast<const std::uint8_t*>(buffer.data()), size)) {
       std::cerr << "nda-replay: malformed time frame: " << engine.LastError() << "\n";
     }
-    control();
+    control(false);
     if (std::chrono::duration<double>(Clock::now() - lastUpdate).count() >= args.updateSeconds) {
       engine.Update();
       lastUpdate = Clock::now();
@@ -410,15 +425,15 @@ int main(int argc, char** argv) {
   if (!args.summaryJson.empty()) WriteSummary(args.summaryJson, reader.Info(), engine, *daqPtr, *channelsPtr, args.recordTypes,
                  e88Enabled ? &params : nullptr);
 
-  if (restart) return kRestartStatus;
+  if (restart) return Leave(server != nullptr, kRestartStatus);
   if (server && args.keepAlive) {
     std::cout << "nda-replay: serving histograms, stop with Ctrl-C\n";
     gStop = false;
     while (!gStop) {
-      control();
+      control(true);
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
-    if (restart) return kRestartStatus;
+    if (restart) return Leave(true, kRestartStatus);
   }
-  return status;
+  return Leave(server != nullptr, status);
 }

@@ -57,7 +57,12 @@ ControlServer::ControlServer(const char* engine, bool allowRestart)
   }
 }
 
-ControlServer::~ControlServer() { Unregister(&fGeneration); }
+ControlServer::~ControlServer() {
+  // Answer what is still waiting, so that no thread of the server waits for a reply that never comes.
+  fPaced = false;
+  ServeDeferred();
+  Unregister(&fGeneration);
+}
 
 bool ControlServer::TakeReset() {
   const bool r = fReset;
@@ -102,7 +107,35 @@ void ControlServer::ProcessRequest(std::shared_ptr<THttpCallArg> arg) {
     arg->SetJsonContent("false");
     return;
   }
+  if (fPaced && std::chrono::steady_clock::now() < fNextServe) {
+    arg->SetPostponed();
+    if (arg->IsPostponed()) {  // the reply is sent by ServeDeferred()
+      fDeferred.push_back(arg);
+      return;
+    }
+  }
+  Serve(arg);
+}
+
+void ControlServer::Serve(const std::shared_ptr<THttpCallArg>& arg) {
+  const auto before = std::chrono::steady_clock::now();
   THttpServer::ProcessRequest(arg);
+  const auto after = std::chrono::steady_clock::now();
+  fNextServe = after + std::chrono::duration_cast<std::chrono::steady_clock::duration>((after - before) * (1.0 / fShare - 1.0));
+}
+
+void ControlServer::SetPaced(bool paced, double share) {
+  fPaced = paced;
+  if (share > 0 && share <= 1) fShare = share;
+}
+
+void ControlServer::ServeDeferred() {
+  while (!fDeferred.empty() && (!fPaced || std::chrono::steady_clock::now() >= fNextServe)) {
+    auto arg = fDeferred.front();
+    fDeferred.pop_front();
+    Serve(arg);
+    arg->NotifyCondition();
+  }
 }
 
 }  // namespace nda::monitor
