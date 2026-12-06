@@ -358,7 +358,7 @@ bool ReadParamIndex(const std::string& path, std::uint64_t run, ParamFiles& out,
 
   static const std::set<std::string> kKinds = {"detector_def", "channel_map", "settings", "t0",
                                                "slewing",      "tot",         "position", "meantime",
-                                               "fem_offset"};
+                                               "fem_offset", "matching_profile", "matching_run"};
   struct Row {
     std::string kind;
     long first, last;
