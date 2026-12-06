@@ -182,6 +182,8 @@ int main() {
   const char* indexes = std::getenv("E88PARAM_INDEXES");
   std::stringstream specs(indexes ? indexes : "2026nov:1:complete dummy:900000:clean");
   for (std::string spec; specs >> spec;) LoadIndex(dir, spec);
+  if (Exists(dir + "/conformance/matching-v2/index.txt"))
+    LoadIndex(dir, "conformance/matching-v2:100:clean");
   std::cout << n << " cases, " << gFailures << " failure(s)\n";
   return gFailures ? 1 : 0;
 }

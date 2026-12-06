@@ -73,8 +73,8 @@ ctest --test-dir build        # unit tests
 The test `e88_conformance` runs the conformance cases of the E88 parameter repository (its
 `conformance/cases.txt`) through the parameter reader, and loads the indexes `2026nov/index.txt` (must load
 without unassigned rows; warnings for channels not cabled are allowed) and `dummy/index.txt` (must load without
-warnings). The parameter repository is not part of
-this repository: give its location with `E88PARAM_DIR`; without it the test is reported as skipped.
+warnings). When present, the synthetic `conformance/matching-v2/index.txt` is also checked: offline-only matching
+files must not alter monitor configuration or add warnings. The parameter repository is not part of this repository: give its location with `E88PARAM_DIR`; without it the test is reported as skipped.
 
 ```bash
 E88PARAM_DIR=<parameter repository> ctest --test-dir build --output-on-failure
@@ -191,6 +191,8 @@ Rules that make a file fail to load:
   of one kind (anywhere in the index, not only at the selected run); `detector_def` or `channel_map` rows that
   are not `required yes`; a run that is not covered by the rows of a kind that has a `required yes` row. Kinds other than
   `detector_def`, `channel_map` and `settings` (calibrations) are not used by the monitor.
+  `matching_profile` and `matching_run` are known offline-only kinds: their payloads are not opened,
+  and the selected detector definition, map and settings remain unchanged.
 
 Warnings (the files load, the warning is printed and shown on the Summary page): (segment, side) of the
 definition missing from the channel map, unassigned rows, unknown setting keys, unknown index kinds.
