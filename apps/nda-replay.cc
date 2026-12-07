@@ -234,6 +234,9 @@ void WriteSummary(const std::string& path, const nda::format::FileInfo& info, co
   }
   os << "  \"filesink_header\": " << (info.hasFileSinkHeader ? "true" : "false") << ",\n";
   os << "  \"filesink_trailer\": " << (info.hasFileSinkTrailer ? "true" : "false") << ",\n";
+  os << "  \"skipped_bytes\": " << info.skippedBytes << ",\n  \"skipped_regions\": " << info.skippedRegions
+     << ",\n  \"truncated_frames\": " << info.truncatedFrames << ",\n  \"truncated_bytes\": " << info.truncatedBytes
+     << ",\n";
   os << "  \"received\": " << engine.Received() << ",\n  \"processed\": " << engine.Processed()
      << ",\n  \"malformed\": " << engine.Malformed() << ",\n";
   os << "  \"time_frames\": " << t.timeFrames << ",\n  \"sub_time_frames\": " << t.subTimeFrames
@@ -367,9 +370,16 @@ int main(int argc, char** argv) {
   const auto started = Clock::now();
   std::vector<std::uint64_t> buffer;
   int status = 0;
+  std::uint64_t reportedSkips = 0;
   while (!gStop) {
     std::size_t size = 0;
+    const auto skippedFrom = reader.Offset();
     const auto s = reader.Next(buffer, size, error);
+    if (reader.Info().skippedRegions != reportedSkips) {
+      reportedSkips = reader.Info().skippedRegions;
+      std::cout << "nda-replay: skipped data that is not a time frame from offset " << skippedFrom << " ("
+                << reader.Info().skippedBytes << " bytes skipped in total)\n";
+    }
     if (s == nda::format::FileReader::Status::kEnd || s == nda::format::FileReader::Status::kStopped) break;
     if (s == nda::format::FileReader::Status::kError) {
       std::cerr << "nda-replay: " << error << "\n";
@@ -393,6 +403,11 @@ int main(int argc, char** argv) {
   std::cout << "nda-replay: received " << engine.Received() << ", processed " << engine.Processed() << ", malformed "
             << engine.Malformed() << " time frames in " << wall << " s"
             << (reader.Info().hasFileSinkTrailer ? " (FileSink trailer found)" : "") << "\n";
+  if (reader.Info().skippedRegions > 0 || reader.Info().truncatedFrames > 0) {
+    std::cout << "nda-replay: skipped " << reader.Info().skippedBytes << " bytes in " << reader.Info().skippedRegions
+              << " places that are not time frames; dropped " << reader.Info().truncatedFrames
+              << " time frames cut short by the FileSink trailer (" << reader.Info().truncatedBytes << " bytes)\n";
+  }
   std::cout << engine.WarningText() << (engine.Warnings().empty() ? "\n" : "");
 
   if (!args.output.empty()) {

@@ -180,12 +180,75 @@ void TestWordStream() {
   CHECK_EQ(delimiters, 1);
 }
 
+// A FileSink that switches files in the middle of a time frame leaves the end of that time frame
+// at the start of the next file and cuts the last time frame of the previous file short.
+void TestFileReaderBoundaryFragments(bool follow) {
+  char path[] = "/tmp/nda-test-XXXXXX";
+  const int fd = mkstemp(path);
+  CHECK(fd >= 0);
+  close(fd);
+  const std::size_t tfHeader = sizeof(::TimeFrame::Header);
+  std::size_t fragmentBytes = 0;
+  std::size_t cutBytes = 0;
+  {
+    std::ofstream os(path, std::ios::binary);
+    ::FileSinkHeader::Header h{};
+    h.magic = ::FileSinkHeader::MAGIC;
+    h.runNumber = 200;
+    os.write(reinterpret_cast<const char*>(&h), sizeof(h));
+    // The end of time frame 9 from the previous file: sub time frames without their time frame header.
+    const auto previous = ndatest::BuildTimeFrame(9, {MakeStf(0xc0000210, 9, 2), MakeStf(0xc000020a, 9, 1)});
+    fragmentBytes = ndatest::Bytes(previous) - tfHeader;
+    os.write(reinterpret_cast<const char*>(previous.data()) + tfHeader, fragmentBytes);
+    for (std::uint32_t f = 10; f < 13; ++f) {
+      const auto tf = ndatest::BuildTimeFrame(f, {MakeStf(0xc0000210, f, 2)});
+      os.write(reinterpret_cast<const char*>(tf.data()), ndatest::Bytes(tf));
+    }
+    // Time frame 13 is cut short by the trailer.
+    const auto last = ndatest::BuildTimeFrame(13, {MakeStf(0xc0000210, 13, 4), MakeStf(0xc000020a, 13, 4)});
+    cutBytes = ndatest::Bytes(last) / 2 / 8 * 8;
+    os.write(reinterpret_cast<const char*>(last.data()), cutBytes);
+    ::FileSinkTrailer::Trailer t{};
+    t.magic = ::FileSinkTrailer::MAGIC;
+    t.stopUnixtime = 77;
+    os.write(reinterpret_cast<const char*>(&t), sizeof(t));
+  }
+  FileReader::Options options;
+  options.follow = follow;
+  options.pollMilliseconds = 10;
+  options.idleTimeoutSeconds = 1;  // a failure must not hang the test
+  FileReader reader(options);
+  std::string error;
+  CHECK(reader.Open(path, error));
+  std::vector<std::uint64_t> buffer;
+  std::size_t size = 0;
+  std::uint32_t expected = 10;
+  FileReader::Status s;
+  while ((s = reader.Next(buffer, size, error)) == FileReader::Status::kFrame) {
+    TimeFrameView view;
+    CHECK(ParseTimeFrame(reinterpret_cast<const std::uint8_t*>(buffer.data()), size, view, error));
+    CHECK_EQ(view.header->timeFrameId, expected);
+    ++expected;
+  }
+  CHECK(s == FileReader::Status::kEnd);
+  CHECK_EQ(expected, std::uint32_t{13});
+  CHECK(reader.Info().hasFileSinkTrailer);
+  CHECK_EQ(reader.Info().stopUnixtime, std::int64_t{77});
+  CHECK_EQ(reader.Info().skippedRegions, std::uint64_t{1});
+  CHECK_EQ(reader.Info().skippedBytes, std::uint64_t{fragmentBytes});
+  CHECK_EQ(reader.Info().truncatedFrames, std::uint64_t{1});
+  CHECK_EQ(reader.Info().truncatedBytes, std::uint64_t{cutBytes});
+  std::remove(path);
+}
+
 }  // namespace
 
 int main() {
   TestWordDecoding();
   TestParse();
   TestFileReader();
+  TestFileReaderBoundaryFragments(false);
+  TestFileReaderBoundaryFragments(true);
   TestWordStream();
   if (gFailures) {
     std::cerr << gFailures << " check(s) failed\n";

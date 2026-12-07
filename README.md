@@ -102,6 +102,11 @@ build/bin/nda-replay --input run000124.dat --follow --http http:<port> --expect-
 
 `nda-replay --help` lists all options (sampling, refresh interval, JSON summary, ...).
 
+A FileSink that switches files in the middle of a time frame leaves the end of that time frame at the start of the
+next file and the beginning of it, cut short by the trailer, at the end of the previous file. nda-replay skips data
+that is not a time frame up to the next time frame and drops a time frame that the trailer cuts short; it prints
+both and writes them to the JSON summary (`skipped_bytes`, `skipped_regions`, `truncated_frames`, `truncated_bytes`).
+
 The page refreshes the displayed histograms every `--update` seconds (Monitoring is on when the page opens). Four buttons
 at the top:
 
