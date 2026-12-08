@@ -184,6 +184,8 @@ int main() {
   for (std::string spec; specs >> spec;) LoadIndex(dir, spec);
   if (Exists(dir + "/conformance/matching-v2/index.txt"))
     LoadIndex(dir, "conformance/matching-v2:100:clean");
+  if (Exists(dir + "/conformance/matching-e16trg/index.txt"))
+    LoadIndex(dir, "conformance/matching-e16trg:100:clean");
   std::cout << n << " cases, " << gFailures << " failure(s)\n";
   return gFailures ? 1 : 0;
 }
