@@ -857,6 +857,85 @@ void TestMrpcScLeading() {
   CHECK_EQ(tot2->GetEntries(), 0.0);
 }
 
+void TestMrpcScT1Overlay() {
+  auto config = LeadingConfig();
+  config.settings.Set("window.SC_MRPC", {"-300", "400"});
+  config.settings.Set("matrix_t1_sc", {"100", "120"});
+  config.settings.Set("matrix_t1_mrpc", {"50", "80"});
+  config.detectors.planes.push_back(e88::Plane{"SC", 1, 0, 1, 2, "LT"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 0, 4, 0, 0, "SC2-U"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 1, 4, 0, 1, "SC2-D"});
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup s(config);
+  s.Feed(1, {Frame(kFem, ::SubTimeFrame::TDC64H, 1,
+                  {Hit(0, 990), Hit(1, 1010), Hit(2, 1020), Hit(3, 1040),
+                   Hit(4, 1050, 0), Hit(4, 1250, 0), Hit(6, 1100), Hit(6, 1110), Hit(6, 1300), Hit(6, 1310)}),
+             Frame(kReceiver, ::SubTimeFrame::TDC64H, 1, {Hit(0, 1000), Hit(1, 1020)})});
+  const auto* all = s.module->LeadingMinusScPair(kFem, 4, 0);
+  const auto* selected = s.module->T1LeadingMinusScPair(kFem, 4, 0);
+  const auto* selected2 = s.module->T1LeadingMinusScPair(kFem, 4, 1);
+  CHECK(selected && selected2);
+  if (!selected || !selected2) return;
+  CHECK_EQ(all->GetEntries(), 4.0);
+  CHECK_EQ(selected->GetEntries(), 1.0);
+  CHECK_EQ(At(selected, 50), 1.0);
+  CHECK_EQ(At(selected, 250), 0.0);
+  CHECK_EQ(selected2->GetEntries(), 1.0);
+  CHECK_EQ(At(selected2, 40), 1.0);
+  CHECK_EQ(s.module->TotVsLeadingMinusScPair(kFem, 4, 0)->GetEntries(), 0.0);
+  CHECK_EQ(selected->GetLineColor(), kRed);
+  CHECK_EQ(all->GetLineColor(), kBlack);
+  CHECK_EQ(all->GetMinimum(), 0.0);
+  CHECK_EQ(selected->GetNbinsX(), all->GetNbinsX());
+  CHECK_EQ(selected->GetXaxis()->GetXmin(), all->GetXaxis()->GetXmin());
+  CHECK_EQ(selected->GetXaxis()->GetXmax(), all->GetXaxis()->GetXmax());
+  CHECK(s.module->T1LeadingMinusScPair(kFem, 0, 0) == nullptr);
+  CHECK(s.module->T1LeadingMinusScPair(kFem, 8, 0) == nullptr);
+  CHECK(s.module->T1LeadingMinusScPair(kFem, 4, 2) == nullptr);
+  // Upper limits are excluded and a trigger from the previous frame is not reused.
+  s.FeedHits(2, {Hit(0, 990), Hit(1, 1010), Hit(4, 1050), Hit(6, 1120)});
+  s.FeedHits(3, {Hit(0, 990), Hit(1, 1010), Hit(4, 1020), Hit(6, 1100)});
+  s.FeedHits(4, {Hit(0, 990), Hit(1, 1010), Hit(4, 1050)});
+  CHECK_EQ(selected->GetEntries(), 1.0);
+  CHECK_EQ(all->GetEntries(), 7.0);
+  auto checkCanvas = [&](double entries) {
+    TMemFile file("tof_overlay.root", "RECREATE");
+    s.registry.Write(&file);
+    const std::string folder = "Channels/192.0.2.16/leading_minus_sc1_pair/";
+    auto* saved = file.Get<TH1D>((folder + "ch04_t1").c_str());
+    CHECK(saved != nullptr);
+    if (saved) CHECK_EQ(saved->GetEntries(), entries);
+    auto* individual = file.Get<TCanvas>((folder + "ch04_overlay").c_str());
+    auto* summary = file.Get<TCanvas>((folder + "MRPC0_U").c_str());
+    CHECK(individual && summary);
+    if (!individual || !summary) return;
+    for (auto* pad : {static_cast<TVirtualPad*>(individual), summary->GetPad(1)}) {
+      CHECK(pad != nullptr);
+      if (!pad) continue;
+      auto* red = dynamic_cast<TH1D*>(pad->GetPrimitive("ch04_t1"));
+      CHECK(red != nullptr);
+      CHECK(pad->GetPrimitive("ch04") != nullptr);
+      if (red) {
+        CHECK_EQ(red->GetEntries(), entries);
+        CHECK_EQ(red->GetLineColor(), kRed);
+        for (auto* link = pad->GetListOfPrimitives()->FirstLink(); link; link = link->Next())
+          if (link->GetObject() == red) CHECK(std::string(link->GetOption()).find("SAME") != std::string::npos);
+      }
+    }
+  };
+  checkCanvas(1);
+  s.engine.Reset();
+  CHECK_EQ(selected->GetEntries(), 0.0);
+  CHECK_EQ(selected2->GetEntries(), 0.0);
+  checkCanvas(0);
+  LeadingSetup defaults;
+  defaults.FeedHits(1, {Hit(0, 990), Hit(1, 1010), Hit(4, 1050), Hit(6, 1300)});
+  CHECK_EQ(defaults.module->T1LeadingMinusScPair(kFem, 4, 0)->GetEntries(), 1.0);
+}
+
 void TestMrpcScLeadingFrames() {
   auto config = LeadingConfig();
   config.settings.Set("window.SC_MRPC", {"-1000", "1000"});
@@ -1810,6 +1889,7 @@ int main() {
   TestRefcChannelPlots();
   TestAcChannelPlots();
   TestMrpcScLeading();
+  TestMrpcScT1Overlay();
   TestMrpcScLeadingFrames();
   TestMrpcScCanvases();
   TestChannelSummarySegments();

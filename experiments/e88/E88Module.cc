@@ -75,9 +75,14 @@ std::string ChannelName(int channel) {
 using ChannelHistograms = std::vector<std::pair<std::size_t, TH1*>>;
 
 void BookChannelCanvases(monitor::HistRegistry& registry, const E88Config& config,
-                         const std::string& leaf, const ChannelHistograms& channels) {
+                         const std::string& leaf, const ChannelHistograms& channels,
+                         const ChannelHistograms& overlays = {}) {
   TVirtualPad::TContext context;
   std::map<std::tuple<std::uint32_t, int, int, int>, std::array<TH1*, 8>> groups;
+  std::map<TH1*, TH1*> overlayByHistogram;
+  for (const auto& [index, overlay] : overlays)
+    for (const auto& [channelIndex, hist] : channels)
+      if (index == channelIndex) overlayByHistogram[hist] = overlay;
   for (const auto& [index, hist] : channels) {
     const auto& channel = config.channels.channels[index];
     groups[{channel.femId, channel.plane, channel.segment / 8, channel.side}][channel.segment % 8] = hist;
@@ -110,6 +115,8 @@ void BookChannelCanvases(monitor::HistRegistry& registry, const E88Config& confi
       hist->GetYaxis()->CenterTitle();
       if (hist->GetDimension() == 2) pad->SetRightMargin(0.16);
       hist->Draw(hist->GetDimension() == 2 ? "COLZ" : "HIST");
+      const auto overlay = overlayByHistogram.find(hist);
+      if (overlay != overlayByHistogram.end()) overlay->second->Draw("HIST SAME");
     }
   }
 }
@@ -422,6 +429,23 @@ void E88Module::Book(monitor::HistRegistry& r) {
       state.time[sc] = r.Book1D(folder + "/" + path, name, name + " " + channel.name + " " + quantity + ";" +
                                quantity + " [ns];combinations", bins, lo, hi);
       state.time[sc]->SetStats(false);
+      if (plane.detector == "MRPC") {
+        state.time[sc]->SetLineColor(kBlack);
+        state.time[sc]->SetMinimum(0);
+        state.t1Time[sc] = r.Book1D(folder + "/" + path, name + "_t1",
+                                   name + " " + channel.name + " T1 matched;" + quantity + " [ns];combinations",
+                                   bins, lo, hi);
+        state.t1Time[sc]->SetStats(false);
+        state.t1Time[sc]->SetLineColor(kRed);
+        state.t1Time[sc]->SetLineWidth(2);
+        TVirtualPad::TContext context;
+        auto* canvas = r.BookCanvas(folder + "/" + path, name + "_overlay", state.time[sc]->GetTitle());
+        canvas->cd();
+        canvas->SetLeftMargin(0.16);
+        canvas->SetBottomMargin(0.14);
+        state.time[sc]->Draw("HIST");
+        state.t1Time[sc]->Draw("HIST SAME");
+      }
       state.totVsTime[sc] = r.Book2D(folder + "/tot_vs_" + path, name, name + " " + channel.name + ";" +
                                     quantity + " [ns];" + fConfig.detectors.planes[channel.plane].detector + " ToT [ns];combinations", bins, lo, hi, 250, -10, 500);
       state.totVsTime[sc]->SetOption("COLZ");
@@ -429,13 +453,14 @@ void E88Module::Book(monitor::HistRegistry& r) {
   }
 
   for (int sc = 0; sc < 2; ++sc) {
-    ChannelHistograms times, correlations;
+    ChannelHistograms times, correlations, overlays;
     for (const auto& state : fDetectorScChannels) {
       times.emplace_back(state.mapIndex, state.time[sc]);
       correlations.emplace_back(state.mapIndex, state.totVsTime[sc]);
+      if (state.t1Time[sc]) overlays.emplace_back(state.mapIndex, state.t1Time[sc]);
     }
     const std::string leaf = "leading_minus_sc" + std::to_string(sc + 1) + "_pair";
-    BookChannelCanvases(r, fConfig, leaf, times);
+    BookChannelCanvases(r, fConfig, leaf, times, overlays);
     BookChannelCanvases(r, fConfig, "tot_vs_" + leaf, correlations);
   }
 
@@ -1148,6 +1173,15 @@ const TH2D* E88Module::TotVsLeadingMinusScPair(std::uint32_t fem, int channel, i
   return nullptr;
 }
 
+const TH1D* E88Module::T1LeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const {
+  if (scModule < 0 || scModule >= 2) return nullptr;
+  for (const auto& state : fDetectorScChannels) {
+    const auto& mapped = fConfig.channels.channels[state.mapIndex];
+    if (mapped.femId == fem && mapped.channel == channel) return state.t1Time[scModule];
+  }
+  return nullptr;
+}
+
 void E88Module::FillDetectorScLeading(const std::array<std::vector<double>, 2>& origins) {
   for (auto& state : fDetectorScChannels) {
     const auto& channel = fConfig.channels.channels[state.mapIndex];
@@ -1160,6 +1194,13 @@ void E88Module::FillDetectorScLeading(const std::array<std::vector<double>, 2>& 
         for (; pair != origins[sc].end() && *pair <= hit.t - lo; ++pair) {
           const double dt = hit.t - *pair;
           state.time[sc]->Fill(dt);
+          if (state.t1Time[sc]) {
+            const double from = std::max(*pair + fMatrixScWindow[0], hit.t + fMatrixMrpcWindow[0]);
+            const double through = std::min(*pair + fMatrixScWindow[1], hit.t + fMatrixMrpcWindow[1]);
+            const auto trigger = std::lower_bound(fT1Times.begin(), fT1Times.end(), from);
+            if (from < through && trigger != fT1Times.end() && *trigger < through)
+              state.t1Time[sc]->Fill(dt);
+          }
           if (hit.tot > 0) state.totVsTime[sc]->Fill(dt, hit.tot);
         }
       }

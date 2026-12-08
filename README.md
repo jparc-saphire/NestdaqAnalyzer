@@ -193,6 +193,19 @@ IP leaves an empty pad. With the current mapping, MRPC0 and MRPC1 are below 192.
 below 192.168.10.31. The canvases reference the individual histograms, update with the monitor, support
 both global and browser local resets, and are saved alongside the histograms in the ROOT file.
 
+For MRPC channels, these two folders also contain `chNN_t1` and `chNN_overlay`.
+The overlay canvas draws the original `chNN` distribution in black and the T1
+selected subset in red. The six MRPC overview canvases draw the same red overlay
+on each channel pad. A combination is selected only when the same T1 satisfies
+both `matrix_t1_sc` for `T1 - SC pair mean time` and `matrix_t1_mrpc` for
+`T1 - MRPC channel leading time`. Each window defaults to `t1_search` when not
+specified. Lower limits are included and upper limits are excluded. Selection
+uses the individual MRPC hit, without requiring an opposite-side MRPC hit or
+valid ToT. Multiple qualifying triggers do not duplicate a combination.
+All three times must be available in the current input time frame; this overlay
+does not join triggers across time frames. The original all-combination
+histograms and ToT correlations retain their existing counts.
+
 The same MRPC overview layout is available in `t1_minus_leading` and
 `tot_vs_leading_minus_sc1_pair` / `tot_vs_leading_minus_sc2_pair`. Correlation pads
 use a color map. The `t1_minus_leading` folder also contains SC summaries by side.
