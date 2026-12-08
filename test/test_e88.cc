@@ -1,10 +1,16 @@
 // Unit tests of the E88 parameters, the B2TT record decoding and the E88 monitor module.
+#include <TCanvas.h>
 #include <TROOT.h>
+#include <TMemFile.h>
+#include <TLine.h>
+#include <TList.h>
 
 #include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <memory>
+#include <random>
+#include <stdexcept>
 #include <string>
 #include <unistd.h>
 
@@ -68,9 +74,10 @@ const char* kSettings =
     "t1_search         0 400\n"
     "b2tt_search       -100 2000\n";
 
+// The reserved test marker is expanded by Frame and never enters the parser.
 std::uint64_t Hit(int ch, double tNs, double totNs = 20) {
-  return ndatest::Leading(ch, static_cast<std::uint32_t>(std::lround(totNs / kLsb)),
-                          static_cast<std::uint32_t>(std::lround(tNs / kLsb)));
+  return (std::uint64_t{0x3e} << 58) | (ndatest::Leading(ch, static_cast<std::uint32_t>(std::lround(totNs / kLsb)),
+                          static_cast<std::uint32_t>(std::lround(tNs / kLsb))) & ((std::uint64_t{1} << 58) - 1));
 }
 
 std::vector<std::uint64_t> TriggerRecord(std::uint32_t seq, std::uint16_t spill, std::uint32_t event,
@@ -89,6 +96,19 @@ ndatest::Stf Frame(std::uint32_t fem, std::uint32_t femType, std::uint32_t frame
   ndatest::Stf s;
   s.femId = fem;
   s.femType = femType;
+  // Expand test pulse specifications into separate raw edges with zero encoded ToT.
+  std::vector<std::uint64_t> raw;
+  for (auto word : data) {
+    if (format::HeadOf(word) != 0x3e) {
+      raw.push_back(word);
+      continue;
+    }
+    const auto hit = format::DecodeTdc(word, format::TdcKind::kHighResolution);
+    raw.push_back(ndatest::Leading(hit.channel, 0, hit.tdc));
+    if (hit.tot > 0 && hit.tdc + hit.tot < (1u << 29))
+      raw.push_back(ndatest::Trailing(hit.channel, hit.tdc + hit.tot));
+  }
+  data = std::move(raw);
   const auto n = static_cast<std::uint32_t>(data.size());
   data.push_back(ndatest::Delimiter1(frame));
   data.push_back(ndatest::Delimiter2(8 * n, 8 * n));
@@ -182,6 +202,36 @@ void TestSha256() {
            std::string("cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"));
 }
 
+void TestMatrixBoundaryConfig() {
+  std::string matrix;
+  for (int tof = 0; tof < 28; ++tof) {
+    matrix += "# TOF segment " + std::to_string(tof) + "\n";
+    for (int sch = 0; sch < 64; ++sch) {
+      const bool enabled = (tof == 1 && sch == 1) || (tof == 12 && (sch == 0 || sch == 17 || sch == 22));
+      matrix += "SCH" + std::string(sch < 10 ? "0" : "") + std::to_string(sch) + (enabled ? " 1\n" : " 0\n");
+    }
+  }
+  e88::ParamOptions options;
+  options.index = gDir + "/index.txt";
+  options.matrix2dFile = WriteFile("matrix2d.txt", matrix);
+  e88::E88Config config;
+  e88::LoadReport report;
+  std::string error, sha;
+  CHECK(e88::LoadConfig(options, 50, config, report, error));
+  CHECK_EQ(config.matrixAcceptance.count(), std::size_t{4});
+  for (int cell : {0, 15 * 12 + 11, 16 * 12 + 11, 21 * 12 + 11}) CHECK(config.matrixAcceptance.test(cell));
+  CHECK_EQ(report.files.size(), std::size_t{5});
+  CHECK(util::Sha256File(options.matrix2dFile, sha, error));
+  CHECK(report.Text().find("file matrix2d " + options.matrix2dFile + " sha256 " + sha) != std::string::npos);
+  options.matrix2dFile = WriteFile("matrix2d-bad.txt", "SCH00 1\n");
+  CHECK(!e88::LoadConfig(options, 50, config, report, error));
+  options.matrix2dFile = gDir + "/matrix2d-missing.txt";
+  CHECK(!e88::LoadConfig(options, 50, config, report, error));
+  options.matrix2dFile.clear();
+  CHECK(e88::LoadConfig(options, 50, config, report, error));
+  CHECK(config.matrixAcceptance.none());
+}
+
 void TestRecordDecoding() {
   const auto w = TriggerRecord(7, 3, 1234, 0x700001, 182);
   e88::B2ttRecord r;
@@ -257,9 +307,9 @@ void TestModule() {
   const auto& c = e->GetCounts();
   CHECK_EQ(c.t1, std::uint64_t{1});
   CHECK_EQ(c.b2ttTrigger, std::uint64_t{3});
-  // SC pair only in the first time frame: the SC coincidence filter would keep 1 of 3.
+  // A raw SC pair without an MRPC pair is not an accepted reference.
   CHECK_EQ(e->TimeFrames(), std::uint64_t{3});
-  CHECK_EQ(c.timeFramesWithScPair, std::uint64_t{1});
+  CHECK_EQ(c.timeFramesWithScPair, std::uint64_t{0});
   CHECK_EQ(c.b2ttMissing, std::uint64_t{2});
   CHECK_EQ(c.b2ttResyncChanges, std::uint64_t{1});
   CHECK_EQ(c.b2ttUndecodable, std::uint64_t{0});
@@ -319,9 +369,9 @@ void TestModule() {
   CHECK(e88::E88Module::DisplayFolder(plane("REFC", 0, 1)) == "REFC/layer1");
   CHECK(e88::E88Module::DisplayFolder(plane("SC", 0, 1)) == "SC_m0_l1");  // not in the definition: generic label
   const std::string json = e->JsonSummary();
-  CHECK(json.find("\"t1_minus_sc_mean\": 150") != std::string::npos);
+  CHECK(json.find("\"t1_minus_sc_entries\": 0") != std::string::npos);
   CHECK(json.find("\"b2tt_minus_t1_mean\": 301") != std::string::npos);
-  CHECK(json.find("\"time_frames_with_sc_pair\": 1") != std::string::npos);
+  CHECK(json.find("\"time_frames_with_sc_pair\": 0") != std::string::npos);
   CHECK(json.find("\"b2tt_missing\": 2") != std::string::npos);
 
   // The record words are not taken as delimiters or hits.
@@ -380,7 +430,7 @@ void TestScMrpc() {
   CHECK_EQ(d->GetBinContent(const_cast<TH1D*>(d)->FindBin(25.5)), 1.0);
   const TH1D* c = e->ScMrpcTf();
   CHECK_EQ(c->GetBinContent(1), 4.0);                    // time frames
-  CHECK_EQ(c->GetBinContent(2), 2.0);                    // with an SC pair and an MRPC pair (tf0, tf1)
+  CHECK_EQ(c->GetBinContent(2), 1.0);                    // accepted SC reference and MRPC pair
   CHECK_EQ(c->GetBinContent(3), 1.0);                    // with a coincidence (tf0)
   CHECK(std::string(e->MrpcMinusSc()->GetName()) == "mrpc_minus_sc_pair");
   engine.EndRun();
@@ -439,6 +489,1614 @@ void TestNoise() {
   engine.EndRun();
 }
 
+e88::E88Config LeadingConfig() {
+  e88::ParamOptions options;
+  options.detectorDef = gDir + "/det.txt";
+  options.channelMap = gDir + "/map.txt";
+  options.settings = gDir + "/settings.txt";
+  e88::E88Config config;
+  e88::LoadReport report;
+  std::string error;
+  CHECK(e88::LoadConfig(options, 1, config, report, error));
+  return config;
+}
+
+struct LeadingSetup {
+  monitor::HistRegistry registry;
+  monitor::Engine engine;
+  e88::E88Module* module;
+  explicit LeadingSetup(e88::E88Config config = LeadingConfig(), unsigned sample = 1)
+      : engine(registry, monitor::Engine::Options{sample, {0x2b}}) {
+    auto m = std::make_unique<e88::E88Module>(std::move(config));
+    module = m.get();
+    engine.Add(std::move(m));
+    engine.Book();
+    engine.BeginRun(monitor::RunInfo{1});
+  }
+  void Feed(std::uint32_t id, const std::vector<ndatest::Stf>& frames, std::uint16_t flags = 0) {
+    const auto tf = ndatest::BuildTimeFrame(id, frames, 0xFFFFFFFF, flags);
+    CHECK(engine.Process(reinterpret_cast<const std::uint8_t*>(tf.data()), ndatest::Bytes(tf)));
+  }
+  void FeedHits(std::uint32_t id, std::vector<std::uint64_t> hits) {
+    Feed(id, {Frame(kFem, ::SubTimeFrame::TDC64H, id, std::move(hits))});
+  }
+};
+
+void TestAnalysisWithChannelPlots() {
+  std::string detectors = kDetectors;
+  const std::string trigger = "TRIG  0 0 1 1 LT";
+  detectors.replace(detectors.find(trigger), trigger.size(), "TRIG  0 0 3 1 LT");
+  e88::ParamOptions options;
+  options.detectorDef = WriteFile("analysis-det.txt", detectors);
+  options.channelMap = WriteFile("analysis-map.txt", std::string(kChannels) +
+      "192.0.2.16 9 TRIG 0 0 1 0 SC-OR\n192.0.2.16 10 TRIG 0 0 2 0 MRPC-OR\n");
+  options.settings = gDir + "/settings.txt";
+  e88::E88Config config;
+  e88::LoadReport report;
+  std::string error;
+  CHECK(e88::LoadConfig(options, 1, config, report, error));
+  LeadingSetup s(config);
+  s.FeedHits(1, {Hit(0, 1995), Hit(1, 2005), Hit(2, 995), Hit(3, 1005),
+                 Hit(4, 995), Hit(5, 1005), Hit(6, 1100), Hit(9, 1050), Hit(10, 1050)});
+  s.engine.Update();
+  CHECK_EQ(s.module->CorrSignal()->GetBinContent(1, 1), 0.0);
+  CHECK_EQ(s.module->CorrSignal()->GetBinContent(2, 1), 1.0);
+  CHECK_EQ(s.module->LeadingMinusScPair(kFem, 4, 0)->GetEntries(), 1.0);
+  CHECK_EQ(s.module->TotVsLeadingMinusScPair(kFem, 4, 0)->GetEntries(), 1.0);
+  TMemFile output("analysis-with-channels.root", "RECREATE");
+  s.registry.Write(&output);
+  for (const char* name : {"sc_or_vs_time", "mrpc_or_vs_time", "t1_minus_sc_meantime",
+                           "b2tt_minus_t1", "mrpc_minus_sc_pair", "counts", "excess_summary",
+                           "significance_vs_time", "pass_fraction_vs_window", "sc_mrpc_correlation"}) {
+    auto* hist = output.Get<TH1>((std::string("DAQ/analysis/") + name).c_str());
+    CHECK(hist);
+    if (hist && (std::string(name) == "sc_or_vs_time" || std::string(name) == "mrpc_or_vs_time"))
+      CHECK_EQ(hist->Integral(), 1.0);
+  }
+  CHECK(output.Get("Channels/192.0.2.16/t1_minus_leading/ch00"));
+  CHECK(output.Get("Channels/192.0.2.16/tot_channels/ch00"));
+  s.engine.Reset();
+  CHECK_EQ(s.module->CorrSignal()->GetEntries(), 0.0);
+  CHECK_EQ(s.module->T1Leading(kFem, 0)->GetEntries(), 0.0);
+  s.FeedHits(2, {Hit(0, 995), Hit(1, 1005), Hit(4, 995), Hit(5, 1005), Hit(6, 1100)});
+  s.engine.Update();
+  CHECK_EQ(s.module->CorrSignal()->GetBinContent(1, 1), 1.0);
+  CHECK_EQ(s.module->CorrSignal()->GetBinContent(2, 1), 0.0);
+}
+
+double At(const TH1D* h, double t) { return h->GetBinContent(h->GetXaxis()->FindFixBin(t)); }
+double At(const TH2D* h, double t, double tot) {
+  return h->GetBinContent(h->GetXaxis()->FindFixBin(t), h->GetYaxis()->FindFixBin(tot));
+}
+
+e88::E88Config ChronologicalConfig() {
+  auto config = LeadingConfig();
+  config.detectors.planes[0].nSegments = 3;
+  config.detectors.planes[1].nSegments = 3;
+  config.detectors.planes.push_back(e88::Plane{"SC", 1, 0, 1, 2, "LT"});
+  for (int side = 0; side < 2; ++side) {
+    config.channels.channels.push_back(e88::MappedChannel{kFem, 10 + side, 0, 2, side, "SC-last"});
+    config.channels.channels.push_back(e88::MappedChannel{kFem, 12 + side, 1, 2, side, "MRPC-last"});
+    config.channels.channels.push_back(e88::MappedChannel{kFem, 14 + side, 4, 0, side, "SC2"});
+  }
+  config.channels.byAddress.clear();
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  return config;
+}
+
+void TestScChronologicalReferences() {
+  LeadingSetup s(ChronologicalConfig());
+  s.FeedHits(1, {Hit(0, 1035), Hit(1, 1035), Hit(10, 1015), Hit(11, 1015),
+                 Hit(0, 1000), Hit(1, 1000), Hit(4, 1020), Hit(5, 1020),
+                 Hit(4, 1060), Hit(5, 1060), Hit(8, 1040), Hit(6, 1240)});
+  CHECK_EQ(s.module->Pairs(0), std::uint64_t{3});
+  CHECK_EQ(s.module->Pairs(1), std::uint64_t{2});
+  const auto* black = s.module->LeadingMinusScPair(kFem, 4, 0);
+  const auto* red = s.module->T1LeadingMinusScPair(kFem, 4, 0);
+  CHECK_EQ(black->GetEntries(), 4.0);
+  CHECK_EQ(red->GetEntries(), 4.0);
+  for (double dt : {20., 60., -15., 25.}) {
+    CHECK_EQ(At(black, dt), 1.0);
+    CHECK_EQ(At(red, dt), 1.0);
+  }
+  CHECK_EQ(At(black, 5), 0.0);
+  CHECK_EQ(s.module->LeadingMinusScPair(kFem, 8, 0)->GetEntries(), 2.0);
+  CHECK_EQ(At(s.module->LeadingMinusScPair(kFem, 8, 0), 5), 1.0);
+  CHECK_EQ(At(s.module->LeadingMinusScPair(kFem, 8, 0), 40), 1.0);
+  CHECK_EQ(s.module->MrpcMinusSc()->GetEntries(), 4.0);
+  CHECK_EQ(At(s.module->T1ClusterMatrix(), 0, 0), 1.0);
+  CHECK_EQ(At(s.module->T1ClusterMatrix(), 1, 0), 0.0);
+  CHECK_EQ(s.module->T1TightClusterMatrix()->GetEntries(), 1.0);
+  TMemFile output("sc-chronological.root", "RECREATE");
+  s.registry.Write(&output);
+  auto* nearest = output.Get<TH2D>("E88/AC/SUM/dt_sc_meantime");
+  CHECK(nearest != nullptr);
+  if (nearest) CHECK_EQ(At(nearest, 4, 5), 1.0);
+  auto* t1 = output.Get<TH1D>("DAQ/analysis/t1_minus_sc_meantime");
+  CHECK(t1 != nullptr);
+  if (t1) {
+    CHECK_EQ(t1->GetEntries(), 2.0);
+    CHECK_EQ(At(t1, 225), 0.0);
+  }
+}
+
+void TestScAcceptanceBoundaries() {
+  LeadingSetup limits;
+  unsigned frame = 1;
+  for (double mrpc : {990., 989., 1049., 1050.})
+    limits.FeedHits(frame++, {Hit(0, 1000), Hit(1, 1000), Hit(4, mrpc), Hit(5, mrpc), Hit(6, 1240)});
+  CHECK_EQ(limits.module->Pairs(0), std::uint64_t{4});
+  CHECK_EQ(limits.module->GetCounts().timeFramesWithScPair, std::uint64_t{2});
+  CHECK_EQ(limits.module->T1ClusterMatrix()->GetEntries(), 2.0);
+  CHECK_EQ(limits.module->T1TightClusterMatrix()->GetEntries(), 2.0);
+  CHECK_EQ(limits.module->LeadingMinusScPair(kFem, 4, 0)->GetEntries(), 2.0);
+
+  LeadingSetup spacing;
+  spacing.FeedHits(1, {Hit(0, 1000), Hit(1, 1000), Hit(0, 1029), Hit(1, 1029),
+                       Hit(0, 1030), Hit(1, 1030), Hit(0, 1060), Hit(1, 1060),
+                       Hit(4, 1020), Hit(5, 1020), Hit(4, 1060), Hit(5, 1060)});
+  CHECK_EQ(spacing.module->Pairs(0), std::uint64_t{4});
+  const auto* h = spacing.module->LeadingMinusScPair(kFem, 4, 0);
+  CHECK_EQ(h->GetEntries(), 6.0);
+  CHECK_EQ(At(h, -9), 0.0);
+  CHECK_EQ(At(h, -10), 1.0);
+  CHECK_EQ(At(h, 0), 1.0);
+  CHECK_EQ(spacing.module->GetCounts().t1, std::uint64_t{0});
+
+  LeadingSetup failed;
+  failed.FeedHits(1, {Hit(0, 1000), Hit(1, 1000), Hit(0, 1015), Hit(1, 1015),
+                      Hit(4, 1050), Hit(5, 1050), Hit(6, 1255)});
+  CHECK_EQ(At(failed.module->LeadingMinusScPair(kFem, 4, 0), 35), 1.0);
+  CHECK_EQ(At(failed.module->LeadingMinusScPair(kFem, 4, 0), 50), 0.0);
+  CHECK_EQ(failed.module->T1ClusterMatrix()->GetEntries(), 1.0);
+}
+
+void TestScAcceptanceBeforeT1() {
+  auto config = ChronologicalConfig();
+  config.settings.Set("matrix_t1_sc", {"100", "120"});
+  LeadingSetup s(config);
+  s.FeedHits(1, {Hit(0, 1000), Hit(1, 1000), Hit(10, 1015), Hit(11, 1015),
+                 Hit(4, 1020), Hit(5, 1020), Hit(6, 1125), Hit(6, 1130)});
+  CHECK_EQ(s.module->GetCounts().t1, std::uint64_t{2});
+  CHECK_EQ(s.module->LeadingMinusScPair(kFem, 4, 0)->GetEntries(), 1.0);
+  CHECK_EQ(At(s.module->LeadingMinusScPair(kFem, 4, 0), 20), 1.0);
+  CHECK_EQ(s.module->T1LeadingMinusScPair(kFem, 4, 0)->GetEntries(), 0.0);
+  CHECK_EQ(s.module->T1ClusterMatrix()->GetEntries(), 0.0);
+
+  LeadingSetup tie(ChronologicalConfig());
+  tie.FeedHits(1, {Hit(14, 1000), Hit(15, 1000), Hit(10, 1000), Hit(11, 1000),
+                   Hit(2, 1000), Hit(3, 1000), Hit(0, 1000), Hit(1, 1000),
+                   Hit(4, 1020), Hit(5, 1020), Hit(6, 1240)});
+  CHECK_EQ(tie.module->Pairs(0), std::uint64_t{3});
+  CHECK_EQ(tie.module->Pairs(4), std::uint64_t{1});
+  CHECK_EQ(tie.module->LeadingMinusScPair(kFem, 4, 0)->GetEntries(), 1.0);
+  CHECK_EQ(tie.module->LeadingMinusScPair(kFem, 4, 1)->GetEntries(), 0.0);
+  CHECK_EQ(At(tie.module->T1ClusterMatrix(), 0, 0), 1.0);
+  CHECK_EQ(At(tie.module->T1ClusterMatrix(), 1, 0), 0.0);
+}
+
+void TestAcceptedScMatrixTof() {
+  LeadingSetup s(ChronologicalConfig());
+  s.FeedHits(1, {Hit(0, 1000), Hit(1, 1000), Hit(10, 1100), Hit(11, 1100),
+                 Hit(4, 1020), Hit(5, 1020), Hit(12, 1120), Hit(13, 1120),
+                 Hit(6, 1250), Hit(6, 1260)});
+  const auto* h = s.module->T1ClusterMatrix();
+  CHECK_EQ(h->GetEntries(), 4.0);
+  CHECK_EQ(At(h, 0, 0), 2.0);
+  CHECK_EQ(At(h, 1, 1), 2.0);
+  CHECK_EQ(At(h, 0, 1), 0.0);
+  CHECK_EQ(At(h, 1, 0), 0.0);
+}
+
+void TestScAcceptanceFrames() {
+  const auto tail = std::vector<std::uint64_t>{Hit(0, 524278), Hit(1, 524278), Hit(8, 524280), Hit(6, 524283)};
+  LeadingSetup next;
+  next.FeedHits(10, tail);
+  CHECK_EQ(next.module->GetCounts().timeFramesWithScPair, std::uint64_t{0});
+  next.FeedHits(11, {Hit(4, 20), Hit(5, 20), Hit(0, 5), Hit(1, 5), Hit(0, 20), Hit(1, 20)});
+  CHECK_EQ(next.module->GetCounts().timeFramesWithScPair, std::uint64_t{2});
+  CHECK_EQ(next.module->LeadingMinusScPair(kFem, 8, 0)->GetEntries(), 1.0);
+  CHECK_EQ(At(next.module->LeadingMinusScPair(kFem, 8, 0), 2), 1.0);
+  CHECK_EQ(next.module->LeadingMinusScPair(kFem, 4, 0)->GetEntries(), 1.0);
+  CHECK_EQ(At(next.module->LeadingMinusScPair(kFem, 4, 0), 0), 1.0);
+  CHECK_EQ(At(next.module->LeadingMinusScPair(kFem, 4, 0), 15), 0.0);
+
+  LeadingSetup previous;
+  previous.FeedHits(10, {Hit(4, 524283), Hit(5, 524283)});
+  previous.FeedHits(11, {Hit(0, 5), Hit(1, 5), Hit(8, 10)});
+  CHECK_EQ(previous.module->GetCounts().timeFramesWithScPair, std::uint64_t{1});
+  CHECK_EQ(At(previous.module->LeadingMinusScPair(kFem, 8, 0), 5), 1.0);
+
+  LeadingSetup gap;
+  gap.FeedHits(10, tail);
+  gap.FeedHits(12, {Hit(4, 20), Hit(5, 20)});
+  CHECK_EQ(gap.module->GetCounts().timeFramesWithScPair, std::uint64_t{0});
+  CHECK_EQ(gap.module->LeadingMinusScPair(kFem, 8, 0)->GetEntries(), 0.0);
+  gap.FeedHits(20, tail);
+  gap.engine.Reset();
+  gap.FeedHits(21, {Hit(4, 20), Hit(5, 20)});
+  CHECK_EQ(gap.module->GetCounts().timeFramesWithScPair, std::uint64_t{0});
+
+  LeadingSetup records;
+  records.Feed(10, {Frame(kFem, ::SubTimeFrame::TDC64H, 10, tail),
+                    Frame(kReceiver, ::SubTimeFrame::TDC64L_V2, 10, TriggerRecord(1, 5, 100, 10, 65535))});
+  CHECK_EQ(records.module->GetCounts().t1, std::uint64_t{1});
+  CHECK_EQ(records.module->GetCounts().b2ttTrigger, std::uint64_t{1});
+  CHECK_EQ(records.module->GetCounts().timeFramesWithScPair, std::uint64_t{0});
+  records.FeedHits(11, {Hit(4, 20), Hit(5, 20)});
+  records.engine.EndRun();
+  CHECK_EQ(records.module->GetCounts().timeFramesWithScPair, std::uint64_t{1});
+  CHECK_EQ(records.module->GetCounts().t1, std::uint64_t{1});
+  CHECK_EQ(records.module->GetCounts().b2ttTrigger, std::uint64_t{1});
+  CHECK_EQ(records.module->GetCounts().t1WithRecord, std::uint64_t{1});
+  CHECK_EQ(records.module->GetCounts().recordsWithT1, std::uint64_t{1});
+
+  LeadingSetup reset;
+  reset.FeedHits(10, {Hit(0, 524278), Hit(1, 524278), Hit(4, 524278), Hit(5, 524278)});
+  reset.engine.Reset();
+  reset.FeedHits(11, {Hit(0, 5), Hit(1, 5), Hit(4, 5), Hit(5, 5)});
+  CHECK_EQ(reset.module->GetCounts().timeFramesWithScPair, std::uint64_t{1});
+  CHECK_EQ(reset.module->LeadingMinusScPair(kFem, 4, 0)->GetEntries(), 1.0);
+}
+
+void TestScPendingFrameEndRun() {
+  LeadingSetup s;
+  s.FeedHits(10, {Hit(0, 1000), Hit(1, 1000), Hit(4, 1000), Hit(5, 1000), Hit(6, 1100)});
+  s.FeedHits(11, {Hit(0, 524278), Hit(1, 524278)});
+  s.engine.Update();
+  CHECK_EQ(s.module->Pairs(0), std::uint64_t{2});
+  CHECK_EQ(s.module->GetCounts().timeFramesWithScPair, std::uint64_t{1});
+  CHECK_EQ(s.module->ScPairsPerTf()->GetEntries(), 1.0);
+
+  auto checkSummary = [&](const char* name, double frames, double fraction) {
+    TMemFile output(name, "RECREATE");
+    s.registry.Write(&output);
+    auto* counts = output.Get<TH1D>("E88/SC pair TF/counts");
+    CHECK(counts);
+    if (counts) {
+      CHECK_EQ(counts->GetBinContent(1), frames);
+      CHECK_EQ(counts->GetBinContent(2), 1.0);
+    }
+    for (const char* path : {"E88/SC pair TF/fraction_vs_time", "DAQ/analysis/pass_fraction_vs_time",
+                             "DAQ/analysis/t1_tf_fraction_vs_time"}) {
+      auto* h = output.Get<TH1D>(path);
+      CHECK(h);
+      if (h) CHECK_EQ(At(h, 0.5), fraction);
+    }
+    for (int bin = 1; bin <= s.module->PassVsWindow()->GetNbinsX(); ++bin)
+      CHECK_EQ(s.module->PassVsWindow()->GetBinContent(bin), fraction);
+  };
+  checkSummary("pending-sc-before-end.root", 1.0, 1.0);
+
+  // The unresolved tail is rejected at run end and still contributes to the denominator
+  s.engine.EndRun();
+  CHECK_EQ(s.module->ScPairsPerTf()->GetEntries(), 2.0);
+  CHECK_EQ(s.module->GetCounts().timeFramesWithScPair, std::uint64_t{1});
+  checkSummary("pending-sc-after-end.root", 2.0, 0.5);
+}
+
+void TestRawLeadingTimingWithReconstructedTot() {
+  LeadingSetup s;
+  auto start = [](int ch, unsigned t, unsigned rawTot = 99) {
+    return ndatest::Leading(ch, rawTot * 1024, t * 1024);
+  };
+  auto end = [](int ch, unsigned t) { return ndatest::Trailing(ch, t * 1024); };
+  s.FeedHits(1, {start(0, 1000), end(0, 1200), start(1, 1020), end(1, 1050),
+                 start(4, 1060), end(4, 1072), start(4, 1075),
+                 start(5, 1040), end(5, 1090), start(8, 950), end(8, 1000),
+                 start(6, 1200), end(6, 1300)});
+  CHECK_EQ(s.module->Pairs(0), std::uint64_t{1});
+  CHECK_EQ(At(s.module->MrpcLeadingMinusScPair(kFem, 4, 0), 50), 1.0);
+  CHECK_EQ(At(s.module->MrpcLeadingMinusScPair(kFem, 4, 0), 65), 1.0);
+  const auto* corr = s.module->TotVsMrpcLeadingMinusScPair(kFem, 4, 0);
+  CHECK_EQ(corr->GetEntries(), 1.0);
+  CHECK_EQ(At(corr, 50, 12), 1.0);
+  CHECK_EQ(At(s.module->TotVsT1Leading(kFem, 4), 140, 12), 1.0);
+  CHECK_EQ(s.module->T1Leading(kFem, 4)->GetEntries(), 2.0);
+  CHECK_EQ(s.module->GetCounts().t1, std::uint64_t{1});
+  TMemFile file("reconstructed_edges.root", "RECREATE");
+  s.registry.Write(&file);
+  auto check = [&](const char* path, double segment, double width, double entries = 1.0) {
+    auto* h = file.Get<TH2D>(path);
+    CHECK(h != nullptr);
+    if (h) CHECK_EQ(At(h, segment, width), entries);
+  };
+  // Legacy detector histograms retain the encoded width while new channel plots reconstruct it
+  check("E88/SC1/tot_up", 0, 99);
+  check("E88/SC1/tot_down", 0, 99);
+  check("E88/MRPC/tot_up", 0, 99, 2.0);
+  check("E88/AC/SUM/tot", 4, 99);
+  check("E88/TRIG/tot", 0, 99);
+  auto config = LeadingConfig();
+  config.detectors.planes[2].detector = "REFC";
+  LeadingSetup refc(config);
+  refc.FeedHits(1, {start(8, 950), end(8, 1000)});
+  TMemFile refFile("reconstructed_refc.root", "RECREATE");
+  refc.registry.Write(&refFile);
+  auto* h = refFile.Get<TH2D>("E88/REFC/layer0/tot");
+  CHECK(h != nullptr);
+  if (h) CHECK_EQ(At(h, 4, 99), 1.0);
+}
+
+void TestT1LeadingCombinations() {
+  auto config = LeadingConfig();
+  config.t1Leading = {-200, 200, -100, 100, 1};
+  LeadingSetup s(config);
+  s.FeedHits(100, {Hit(6, 1100), Hit(0, 1150, 10), Hit(0, 950, 0), Hit(6, 1000), Hit(0, 1010, 30),
+                   ndatest::Trailing(1, 1000 * 1024), Hit(4, 1200, 0), Hit(5, 990), Hit(8, 1000)});
+  const auto* sc = s.module->T1Leading(kFem, 0);
+  CHECK(sc != nullptr);
+  CHECK_EQ(sc->GetEntries(), 6.0);
+  for (double dt : {50., -10., -150., 150., 90., -50.}) CHECK_EQ(At(sc, dt), 1.0);
+  const auto* tot = s.module->TotVsT1Leading(kFem, 0);
+  CHECK(tot != nullptr);
+  CHECK_EQ(tot->GetEntries(), 4.0);
+  CHECK_EQ(At(tot, -50, 10), 1.0);
+  CHECK_EQ(At(tot, -150, 10), 1.0);
+  CHECK_EQ(At(tot, 90, 30), 1.0);
+  CHECK_EQ(At(tot, -10, 30), 1.0);
+  CHECK_EQ(At(tot, 50, 0), 0.0);
+  CHECK_EQ(At(tot, 150, 0), 0.0);
+  CHECK_EQ(std::string(sc->GetXaxis()->GetTitle()), std::string("T1 - leading time [ns]"));
+  CHECK_EQ(std::string(tot->GetXaxis()->GetTitle()), std::string("T1 - leading time [ns]"));
+  CHECK_EQ(std::string(tot->GetYaxis()->GetTitle()), std::string("ToT [ns]"));
+  CHECK_EQ(tot->GetNbinsX(), sc->GetNbinsX());
+  CHECK_EQ(tot->GetNbinsY(), 250);
+  CHECK_EQ(s.module->TotVsT1Leading(kFem, 1)->GetEntries(), 0.0);
+  CHECK_EQ(s.module->TotVsT1Leading(kFem, 4)->GetEntries(), 0.0);
+  CHECK_EQ(s.module->TotVsT1Leading(kFem, 5)->GetEntries(), 1.0);
+  CHECK(s.module->TotVsT1Leading(kFem, 6) == nullptr);
+  CHECK_EQ(s.module->TotVsT1Leading(kFem, 8)->GetEntries(), 1.0);
+  CHECK_EQ(s.module->T1Leading(kFem, 1)->GetEntries(), 0.0);
+  CHECK_EQ(s.module->T1Leading(kFem, 4)->GetEntries(), 1.0);
+  CHECK_EQ(At(s.module->T1Leading(kFem, 4), -100), 1.0);
+  CHECK_EQ(s.module->T1Leading(kFem, 5)->GetEntries(), 1.0);
+  CHECK(s.module->T1Leading(kFem, 6) == nullptr);
+  CHECK_EQ(s.module->T1Leading(kFem, 8)->GetEntries(), 1.0);
+  CHECK_EQ(s.module->Pairs(0), std::uint64_t{0});
+  CHECK_EQ(s.module->Pairs(1), std::uint64_t{0});
+  s.engine.Reset();
+  CHECK_EQ(sc->GetEntries(), 0.0);
+  CHECK_EQ(tot->GetEntries(), 0.0);
+  s.FeedHits(101, {Hit(6, 1000), Hit(0, 800), Hit(0, 1200)});
+  CHECK_EQ(sc->GetEntries(), 1.0);
+  CHECK_EQ(At(sc, -200), 1.0);
+  CHECK_EQ(tot->GetEntries(), 1.0);
+  CHECK_EQ(At(tot, -200, 20), 1.0);
+  CHECK_EQ(sc->GetBinContent(sc->GetNbinsX() + 1), 0.0);
+  TMemFile file("leading.root", "RECREATE");
+  s.registry.Write(&file);
+  auto* saved = file.Get<TH1D>("Channels/192.0.2.16/t1_minus_leading/ch00");
+  CHECK(saved != nullptr);
+  if (saved) CHECK_EQ(saved->GetEntries(), 1.0);
+  auto* savedTot = file.Get<TH2D>("Channels/192.0.2.16/tot_vs_t1_minus_leading/ch00");
+  CHECK(savedTot != nullptr);
+  if (savedTot) {
+    CHECK_EQ(savedTot->GetEntries(), 1.0);
+    CHECK_EQ(At(savedTot, -200, 20), 1.0);
+  }
+}
+
+void TestT1LeadingBoundaries() {
+  LeadingSetup s;
+  const auto* h = s.module->T1Leading(kFem, 0);
+  const auto* tot = s.module->TotVsT1Leading(kFem, 0);
+  s.FeedHits(0xFFFFFF, {Hit(0, 524278, 5), Hit(6, 524283)});
+  s.FeedHits(0, {Hit(0, 20, 5), Hit(6, 30)});
+  CHECK_EQ(h->GetEntries(), 4.0);
+  for (double dt : {5., 10., 40., -25.}) CHECK_EQ(At(h, dt), 1.0);
+  CHECK_EQ(tot->GetEntries(), 4.0);
+  CHECK_EQ(At(tot, 5, 5), 1.0);
+  CHECK_EQ(At(tot, 40, 5), 1.0);
+  CHECK_EQ(At(tot, 10, 5), 1.0);
+  CHECK_EQ(At(tot, -25, 5), 1.0);
+  s.FeedHits(1, {});
+  CHECK_EQ(h->GetEntries(), 4.0);
+  CHECK_EQ(tot->GetEntries(), 4.0);
+  s.engine.Reset();
+  s.FeedHits(10, {Hit(0, 524278, 5)});
+  s.engine.Reset();
+  s.FeedHits(11, {Hit(6, 20)});
+  CHECK_EQ(h->GetEntries(), 0.0);
+  CHECK_EQ(tot->GetEntries(), 0.0);
+  s.engine.BeginRun(monitor::RunInfo{2});
+  auto multi = Frame(kFem, ::SubTimeFrame::TDC64H, 100, {});
+  multi.frames.push_back(Frame(kFem, ::SubTimeFrame::TDC64H, 101, {Hit(0, 524278, 5)}).frames.front());
+  s.Feed(100, {multi});
+  s.FeedHits(102, {Hit(6, 20)});
+  CHECK_EQ(h->GetEntries(), 1.0);
+  CHECK_EQ(At(h, 30), 1.0);
+  CHECK_EQ(At(tot, 30, 5), 1.0);
+  s.engine.Reset();
+  s.Feed(200, {Frame(kFem, ::SubTimeFrame::TDC64H, 200, {Hit(0, 524278, 5)})}, ::TimeFrame::TF_INCOMPLETE);
+  s.FeedHits(201, {Hit(6, 20)});
+  CHECK_EQ(h->GetEntries(), 0.0);
+  CHECK_EQ(tot->GetEntries(), 0.0);
+  s.engine.Reset();
+  s.FeedHits(300, {Hit(0, 524278, 5)});
+  const std::uint64_t malformed = 0;
+  CHECK(!s.engine.Process(reinterpret_cast<const std::uint8_t*>(&malformed), sizeof(malformed)));
+  s.FeedHits(301, {Hit(6, 20)});
+  CHECK_EQ(h->GetEntries(), 0.0);
+  CHECK_EQ(tot->GetEntries(), 0.0);
+  LeadingSetup sampled(LeadingConfig(), 2);
+  sampled.FeedHits(400, {Hit(0, 524278, 5)});
+  sampled.FeedHits(401, {});
+  sampled.FeedHits(402, {Hit(6, 20)});
+  CHECK_EQ(sampled.module->T1Leading(kFem, 0)->GetEntries(), 0.0);
+  CHECK_EQ(sampled.module->TotVsT1Leading(kFem, 0)->GetEntries(), 0.0);
+}
+
+void TestT1LeadingBoardsAndPlanes() {
+  auto config = LeadingConfig();
+  config.detectors.planes.push_back(e88::Plane{"SC", 1, 0, 1, 2, "LT"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 0, 4, 0, 0, "SC2-U"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 1, 4, 0, 1, "SC2-D"});
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup s(config);
+  s.Feed(10, {Frame(kReceiver, ::SubTimeFrame::TDC64H, 10, {Hit(0, 524268, 5)}),
+               Frame(kFem, ::SubTimeFrame::TDC64H, 10, {Hit(0, 524278, 5)})});
+  s.Feed(11, {Frame(kFem, ::SubTimeFrame::TDC64H, 11, {Hit(6, 20)}),
+               Frame(kReceiver, ::SubTimeFrame::TDC64H, 11, {})});
+  CHECK_EQ(At(s.module->T1Leading(kFem, 0), 30), 1.0);
+  CHECK_EQ(At(s.module->T1Leading(kReceiver, 0), 40), 1.0);
+  CHECK_EQ(At(s.module->TotVsT1Leading(kFem, 0), 30, 5), 1.0);
+  CHECK_EQ(At(s.module->TotVsT1Leading(kReceiver, 0), 40, 5), 1.0);
+  CHECK_EQ(s.module->T1Leading(kReceiver, 1)->GetEntries(), 0.0);
+  s.engine.Reset();
+  s.Feed(20, {Frame(kReceiver, ::SubTimeFrame::TDC64H, 20, {Hit(0, 524278, 5)})});
+  s.Feed(21, {Frame(kFem, ::SubTimeFrame::TDC64H, 21, {Hit(6, 20)}),
+               Frame(kReceiver, ::SubTimeFrame::TDC64H, 21, {})});
+  CHECK_EQ(s.module->T1Leading(kReceiver, 0)->GetEntries(), 0.0);
+  CHECK_EQ(s.module->TotVsT1Leading(kReceiver, 0)->GetEntries(), 0.0);
+}
+
+void TestT1LeadingAgainstAllPairs() {
+  LeadingSetup s;
+  std::vector<double> triggers;
+  std::vector<std::pair<double, double>> hits;
+  std::mt19937 random(105);
+  for (std::uint32_t frame = 0; frame < 12; ++frame) {
+    std::vector<std::uint64_t> words;
+    for (int i = 0; i < 30; ++i) {
+      const double t = (i % 2 ? 523300 : 0) + 30 + (i / 2) * 55 + random() % 10;
+      const double tot = i % 3 == 0 ? 0 : (i % 3 == 1 ? 15 : 25);
+      words.push_back(Hit(0, t, tot));
+      hits.emplace_back(frame * 524288.0 + t, tot);
+      const double t1 = (i % 2 ? 523300 : 0) + random() % 900;
+      words.push_back(Hit(6, t1));
+      triggers.push_back(frame * 524288.0 + t1);
+    }
+    s.FeedHits(frame, words);
+  }
+  TH1D expected("expected", "", 2000, -1000, 1000);
+  TH2D expectedTot("expected_tot", "", 2000, -1000, 1000, 250, -10, 500);
+  for (double t1 : triggers) for (const auto& hit : hits) {
+    const double dt = t1 - hit.first;
+    if (dt >= -1000 && dt < 1000) {
+      expected.Fill(dt);
+      if (hit.second > 0) expectedTot.Fill(dt, hit.second);
+    }
+  }
+  const auto* actual = s.module->T1Leading(kFem, 0);
+  CHECK_EQ(actual->GetEntries(), expected.GetEntries());
+  for (int bin = 0; bin <= expected.GetNbinsX() + 1; ++bin)
+    CHECK_EQ(actual->GetBinContent(bin), expected.GetBinContent(bin));
+  const auto* actualTot = s.module->TotVsT1Leading(kFem, 0);
+  CHECK_EQ(actualTot->GetEntries(), expectedTot.GetEntries());
+  for (int bin = 0; bin < expectedTot.GetNcells(); ++bin)
+    CHECK_EQ(actualTot->GetBinContent(bin), expectedTot.GetBinContent(bin));
+}
+
+void TestMrpcScLeading() {
+  auto config = LeadingConfig();
+  config.settings.Set("window.SC_MRPC", {"-100", "150"});
+  config.detectors.planes.push_back(e88::Plane{"SC", 1, 0, 1, 2, "LT"});
+  config.detectors.planes.push_back(e88::Plane{"MRPC", 1, 0, 1, 2, "LT"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 0, 4, 0, 0, "SC2-U"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 1, 4, 0, 1, "SC2-D"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 4, 5, 0, 0, "MRPC2-U"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 5, 5, 0, 1, "MRPC2-D"});
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup s(config);
+  s.Feed(10, {Frame(kFem, ::SubTimeFrame::TDC64H, 10,
+                    {Hit(0, 1090), Hit(1, 1110), Hit(0, 990), Hit(1, 1010), Hit(2, 995), Hit(3, 1005),
+                     Hit(4, 1150, 30), Hit(4, 1050, 10), Hit(4, 900, 0), Hit(5, 1030), Hit(5, 1130), ndatest::Trailing(5, 1060 * 1024)}),
+              Frame(kReceiver, ::SubTimeFrame::TDC64H, 10,
+                    {Hit(0, 1120), Hit(1, 1140), Hit(0, 1020), Hit(1, 1040), Hit(4, 1080, 40)})});
+  const auto* sc1 = s.module->MrpcLeadingMinusScPair(kFem, 4, 0);
+  const auto* sc2 = s.module->MrpcLeadingMinusScPair(kFem, 4, 1);
+  const auto* tot1 = s.module->TotVsMrpcLeadingMinusScPair(kFem, 4, 0);
+  const auto* tot2 = s.module->TotVsMrpcLeadingMinusScPair(kFem, 4, 1);
+  CHECK(sc1 && sc2 && tot1 && tot2);
+  CHECK_EQ(sc1->GetEntries(), 4.0);
+  CHECK_EQ(At(sc1, 50), 2.0);
+  CHECK_EQ(At(sc1, -50), 1.0);
+  CHECK_EQ(At(sc1, -100), 1.0);
+  CHECK_EQ(sc1->GetBinContent(sc1->GetNbinsX() + 1), 0.0);
+  CHECK_EQ(sc2->GetEntries(), 4.0);
+  CHECK_EQ(At(sc2, 20), 2.0);
+  CHECK_EQ(At(sc2, -80), 1.0);
+  CHECK_EQ(At(sc2, 120), 1.0);
+  CHECK_EQ(tot1->GetEntries(), 3.0);
+  CHECK_EQ(At(tot1, 50, 10), 1.0);
+  CHECK_EQ(At(tot1, -50, 10), 1.0);
+  CHECK_EQ(At(tot1, 50, 30), 1.0);
+  CHECK_EQ(tot2->GetEntries(), 4.0);
+  CHECK_EQ(At(tot2, 120, 30), 1.0);
+  CHECK_EQ(At(tot2, -80, 10), 1.0);
+  CHECK_EQ(s.module->MrpcLeadingMinusScPair(kReceiver, 4, 0)->GetEntries(), 2.0);
+  CHECK_EQ(s.module->MrpcLeadingMinusScPair(kReceiver, 4, 1)->GetEntries(), 2.0);
+  CHECK_EQ(At(s.module->TotVsMrpcLeadingMinusScPair(kReceiver, 4, 0), 80, 40), 1.0);
+  CHECK_EQ(s.module->MrpcLeadingMinusScPair(kFem, 5, 0)->GetEntries(), 4.0);
+  CHECK(s.module->MrpcLeadingMinusScPair(kFem, 0, 0) == nullptr);
+  CHECK(s.module->MrpcLeadingMinusScPair(kFem, 4, 2) == nullptr);
+  CHECK(s.module->TotVsMrpcLeadingMinusScPair(kFem, 4, -1) == nullptr);
+  CHECK_EQ(s.module->Pairs(1), std::uint64_t{2});
+  CHECK_EQ(s.module->GetCounts().t1, std::uint64_t{0});
+  CHECK_EQ(sc1->GetXaxis()->GetXmin(), -100.0);
+  CHECK_EQ(sc1->GetXaxis()->GetXmax(), 150.0);
+  CHECK_EQ(tot1->GetNbinsX(), sc1->GetNbinsX());
+  CHECK_EQ(std::string(tot2->GetXaxis()->GetTitle()), std::string("MRPC leading time - SC2 pair mean time [ns]"));
+  TMemFile file("mrpc_sc.root", "RECREATE");
+  s.registry.Write(&file);
+  CHECK(file.Get<TH1D>("Channels/192.0.2.16/leading_minus_sc1_pair/ch04") != nullptr);
+  auto* channelTot = file.Get<TH1D>("Channels/192.0.2.16/tot_channels/ch04");
+  CHECK(channelTot != nullptr);
+  if (channelTot) {
+    CHECK_EQ(channelTot->GetEntries(), 2.0);
+    CHECK_EQ(At(channelTot, 10), 1.0);
+    CHECK_EQ(At(channelTot, 30), 1.0);
+  }
+  auto* saved = file.Get<TH2D>("Channels/192.0.2.16/tot_vs_leading_minus_sc2_pair/ch04");
+  CHECK(saved != nullptr);
+  if (saved) CHECK_EQ(At(saved, 120, 30), 1.0);
+  s.engine.Reset();
+  CHECK_EQ(sc1->GetEntries(), 0.0);
+  CHECK_EQ(sc2->GetEntries(), 0.0);
+  CHECK_EQ(tot1->GetEntries(), 0.0);
+  CHECK_EQ(tot2->GetEntries(), 0.0);
+}
+
+void TestMrpcScT1Overlay() {
+  auto config = LeadingConfig();
+  config.settings.Set("window.SC_MRPC", {"-300", "400"});
+  config.settings.Set("matrix_t1_sc", {"100", "120"});
+  config.settings.Set("matrix_t1_mrpc", {"50", "80"});
+  config.detectors.planes.push_back(e88::Plane{"SC", 1, 0, 1, 2, "LT"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 0, 4, 0, 0, "SC2-U"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 1, 4, 0, 1, "SC2-D"});
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup s(config);
+  s.Feed(1, {Frame(kFem, ::SubTimeFrame::TDC64H, 1,
+                  {Hit(0, 990), Hit(1, 1010), Hit(2, 1020), Hit(3, 1040),
+                   Hit(4, 1050, 0), Hit(5, 1030, 0), Hit(4, 1250, 0), Hit(6, 1100), Hit(6, 1110), Hit(6, 1300), Hit(6, 1310)}),
+             Frame(kReceiver, ::SubTimeFrame::TDC64H, 1, {Hit(0, 1000), Hit(1, 1020)})});
+  const auto* all = s.module->LeadingMinusScPair(kFem, 4, 0);
+  const auto* selected = s.module->T1LeadingMinusScPair(kFem, 4, 0);
+  const auto* selected2 = s.module->T1LeadingMinusScPair(kFem, 4, 1);
+  CHECK(selected && selected2);
+  if (!selected || !selected2) return;
+  CHECK_EQ(all->GetEntries(), 4.0);
+  CHECK_EQ(selected->GetEntries(), 1.0);
+  CHECK_EQ(At(selected, 50), 1.0);
+  CHECK_EQ(At(selected, 250), 0.0);
+  CHECK_EQ(selected2->GetEntries(), 0.0);
+  CHECK_EQ(At(selected2, 40), 0.0);
+  CHECK_EQ(s.module->TotVsLeadingMinusScPair(kFem, 4, 0)->GetEntries(), 0.0);
+  CHECK_EQ(selected->GetLineColor(), kRed);
+  CHECK_EQ(all->GetLineColor(), kBlack);
+  CHECK_EQ(all->GetMinimum(), 0.0);
+  CHECK_EQ(selected->GetNbinsX(), all->GetNbinsX());
+  CHECK_EQ(selected->GetXaxis()->GetXmin(), all->GetXaxis()->GetXmin());
+  CHECK_EQ(selected->GetXaxis()->GetXmax(), all->GetXaxis()->GetXmax());
+  CHECK(s.module->T1LeadingMinusScPair(kFem, 0, 0) == nullptr);
+  CHECK(s.module->T1LeadingMinusScPair(kFem, 8, 0) == nullptr);
+  CHECK(s.module->T1LeadingMinusScPair(kFem, 4, 2) == nullptr);
+  // Upper limits are excluded and a trigger from the previous frame is not reused.
+  s.FeedHits(2, {Hit(0, 990), Hit(1, 1010), Hit(4, 1050), Hit(5, 1030), Hit(6, 1120)});
+  s.FeedHits(3, {Hit(0, 990), Hit(1, 1010), Hit(4, 1020), Hit(5, 1020), Hit(6, 1100)});
+  s.FeedHits(4, {Hit(0, 990), Hit(1, 1010), Hit(4, 1050), Hit(5, 1030)});
+  CHECK_EQ(selected->GetEntries(), 1.0);
+  CHECK_EQ(all->GetEntries(), 7.0);
+  auto checkCanvas = [&](double entries) {
+    TMemFile file("tof_overlay.root", "RECREATE");
+    s.registry.Write(&file);
+    const std::string folder = "Channels/192.0.2.16/leading_minus_sc1_pair/";
+    auto* saved = file.Get<TH1D>((folder + "ch04_t1").c_str());
+    CHECK(saved != nullptr);
+    if (saved) CHECK_EQ(saved->GetEntries(), entries);
+    auto* individual = file.Get<TCanvas>((folder + "ch04_overlay").c_str());
+    auto* summary = file.Get<TCanvas>((folder + "MRPC0_U").c_str());
+    CHECK(individual && summary);
+    if (!individual || !summary) return;
+    for (auto* pad : {static_cast<TVirtualPad*>(individual), summary->GetPad(1)}) {
+      CHECK(pad != nullptr);
+      if (!pad) continue;
+      auto* red = dynamic_cast<TH1D*>(pad->GetPrimitive("ch04_t1"));
+      CHECK(red != nullptr);
+      CHECK(pad->GetPrimitive("ch04") != nullptr);
+      if (red) {
+        CHECK_EQ(red->GetEntries(), entries);
+        CHECK_EQ(red->GetLineColor(), kRed);
+        for (auto* link = pad->GetListOfPrimitives()->FirstLink(); link; link = link->Next())
+          if (link->GetObject() == red) CHECK(std::string(link->GetOption()).find("SAME") != std::string::npos);
+      }
+    }
+  };
+  checkCanvas(1);
+  s.engine.Reset();
+  CHECK_EQ(selected->GetEntries(), 0.0);
+  CHECK_EQ(selected2->GetEntries(), 0.0);
+  checkCanvas(0);
+  LeadingSetup defaults;
+  defaults.FeedHits(1, {Hit(0, 990), Hit(1, 1010), Hit(4, 1050), Hit(5, 1030), Hit(6, 1300)});
+  CHECK_EQ(defaults.module->T1LeadingMinusScPair(kFem, 4, 0)->GetEntries(), 1.0);
+}
+
+void TestMrpcScLeadingFrames() {
+  auto config = LeadingConfig();
+  config.settings.Set("window.SC_MRPC", {"-1000", "1000"});
+  LeadingSetup s(config);
+  const auto* h = s.module->MrpcLeadingMinusScPair(kFem, 4, 0);
+  const auto* tot = s.module->TotVsMrpcLeadingMinusScPair(kFem, 4, 0);
+  s.FeedHits(10, {Hit(0, 524278, 5), Hit(1, 524278)});
+  s.FeedHits(11, {Hit(4, 20)});
+  CHECK_EQ(h->GetEntries(), 0.0);
+  s.FeedHits(12, {Hit(4, 524278)});
+  s.FeedHits(13, {Hit(0, 20), Hit(1, 20)});
+  CHECK_EQ(h->GetEntries(), 0.0);
+  auto multi = Frame(kFem, ::SubTimeFrame::TDC64H, 20,
+                     {Hit(0, 524278, 5), Hit(1, 524278), Hit(4, 524278, 0), Hit(5, 524278, 0)});
+  multi.frames.push_back(Frame(kFem, ::SubTimeFrame::TDC64H, 21, {Hit(4, 620, 600)}).frames.front());
+  s.Feed(20, {multi});
+  CHECK_EQ(h->GetEntries(), 2.0);
+  CHECK_EQ(At(h, 630), 1.0);
+  CHECK_EQ(tot->GetEntries(), 1.0);
+  CHECK_EQ(At(tot, 630, 600), 1.0);
+  CHECK_EQ(s.module->MrpcLeadingMinusScPair(kFem, 4, 1)->GetEntries(), 0.0);
+  s.FeedHits(22, {Hit(0, 1000), Hit(1, 1100), Hit(4, 1050)});
+  CHECK_EQ(h->GetEntries(), 2.0);
+  s.engine.Reset();
+  s.FeedHits(23, {Hit(4, 10)});
+  CHECK_EQ(h->GetEntries(), 0.0);
+  CHECK_EQ(tot->GetEntries(), 0.0);
+}
+
+void TestMrpcScCanvases() {
+  auto config = LeadingConfig();
+  config.t1Leading = {-100, 100, -100, 100, 2};
+  config.detectors.planes[1].nSegments = 24;
+  config.channels.channels.erase(config.channels.channels.begin() + 4, config.channels.channels.begin() + 6);
+  const std::uint32_t boards[] = {0xc0000220, 0xc0000221};
+  const int up[] = {5, 7, 13, 15, 21, 23, 29, 31};
+  std::vector<std::uint64_t> hits[2];
+  for (int plate = 2; plate >= 0; --plate) {
+    const int board = plate == 2 ? 1 : 0;
+    for (int strip = 7; strip >= 0; --strip) for (int side = 1; side >= 0; --side) {
+      const int ch = up[strip] + (plate == 1 ? 32 : 0) - side * 4;
+      config.channels.channels.push_back(e88::MappedChannel{boards[board], ch, 1, plate * 8 + strip, side,
+                                           "RPC" + std::to_string(plate) + (side == 0 ? "-U" : "-D") + std::to_string(strip)});
+      hits[board].push_back(Hit(ch, 1040 + plate * 10 + strip));
+    }
+  }
+  config.channels.byAddress.clear();
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup s(config);
+  auto feed = [&](unsigned frame) {
+    s.Feed(frame, {Frame(kFem, ::SubTimeFrame::TDC64H, frame, {Hit(0, 990), Hit(1, 1010), Hit(6, 1100)}),
+                   Frame(boards[0], ::SubTimeFrame::TDC64H, frame, hits[0]),
+                   Frame(boards[1], ::SubTimeFrame::TDC64H, frame, hits[1])});
+    s.engine.Update();
+  };
+  auto check = [&](int entries) {
+    TMemFile file("canvases.root", "RECREATE");
+    s.registry.Write(&file);
+    int count = 0;
+    const std::vector<std::string> leaves = {"leading_minus_sc1_pair", "leading_minus_sc2_pair",
+        "t1_minus_leading", "tot_channels", "tot_vs_leading_minus_sc1_pair", "tot_vs_leading_minus_sc2_pair"};
+    for (const auto& leaf : leaves) for (int plate = 0; plate < 3; ++plate) for (int side = 0; side < 2; ++side) {
+      const std::string folder = std::string("Channels/") + (plate == 2 ? "192.0.2.33" : "192.0.2.32") +
+                                 "/" + leaf + "/";
+      const std::string name = "MRPC" + std::to_string(plate) + (side == 0 ? "_U" : "_D");
+      auto* canvas = file.Get<TCanvas>((folder + name).c_str());
+      CHECK(canvas != nullptr);
+      if (!canvas) continue;
+      ++count;
+      CHECK(canvas->GetPad(9) == nullptr);
+      for (int strip = 0; strip < 8; ++strip) {
+        auto* pad = canvas->GetPad(strip + 1);
+        CHECK(pad != nullptr);
+        if (!pad) continue;
+        const int ch = up[strip] + (plate == 1 ? 32 : 0) - side * 4;
+        const std::string histName = "ch" + std::string(ch < 10 ? "0" : "") + std::to_string(ch);
+        auto* hist = dynamic_cast<TH1*>(pad->GetPrimitive(histName.c_str()));
+        CHECK(hist != nullptr);
+        if (hist) {
+          const double expected = leaf.find("sc2") == std::string::npos ? double(entries) : 0.0;
+          CHECK_EQ(hist->GetEntries(), expected);
+          const double t = 40 + plate * 10 + strip;
+          if (leaf.find("tot_vs_") == 0) {
+            auto* corr = dynamic_cast<TH2D*>(hist);
+            CHECK(corr != nullptr);
+            if (corr) CHECK_EQ(At(corr, t, 20), expected);
+          } else {
+            auto* one = dynamic_cast<TH1D*>(hist);
+            CHECK(one != nullptr);
+            if (one) CHECK_EQ(At(one, leaf == "tot_channels" ? 20 : leaf == "t1_minus_leading" ? 100 - t : t), expected);
+          }
+        }
+        CHECK(file.Get<TH1>((folder + histName).c_str()) != nullptr);
+      }
+    }
+    CHECK_EQ(count, 36);
+  };
+  feed(30);
+  check(1);
+  feed(31);
+  check(2);
+  s.engine.Reset();
+  check(0);
+}
+
+void TestChannelSummarySegments() {
+  auto config = LeadingConfig();
+  config.detectors.planes[0].nSegments = 17;
+  config.channels.channels.push_back(e88::MappedChannel{kFem, 9, 0, 8, 0, "SC-8-U"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 10, 0, 16, 0, "SC-16-U"});
+  config.channels.byAddress.clear();
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup s(config);
+  s.Feed(1, {Frame(kFem, ::SubTimeFrame::TDC64H, 1, {ndatest::Leading(9, 0, 900 * 1024), ndatest::Trailing(9, 12900 * 1024), Hit(8, 800, 10), Hit(6, 1000)}),
+             Frame(kReceiver, ::SubTimeFrame::TDC64H, 1, {Hit(10, 900, 15)})});
+  TMemFile file("segment_summaries.root", "RECREATE");
+  s.registry.Write(&file);
+  auto* tot = file.Get<TH1D>("Channels/192.0.2.16/tot_channels/ch09");
+  CHECK(tot != nullptr);
+  if (tot) {
+    CHECK_EQ(tot->GetEntries(), 1.0);
+    CHECK_EQ(tot->GetBinContent(tot->GetNbinsX() + 1), 1.0);
+  }
+  for (const auto& leaf : {"tot_channels", "t1_minus_leading"}) {
+    const std::string path = "Channels/192.0.2.16/" + std::string(leaf) + "/";
+    auto* canvas = file.Get<TCanvas>((path + "SC1_U_seg08_15").c_str());
+    CHECK(canvas != nullptr);
+    if (canvas) {
+      CHECK(canvas->GetPad(1)->GetPrimitive("ch09") != nullptr);
+      CHECK(canvas->GetPad(2)->GetPrimitive("ch09") == nullptr);
+    }
+    CHECK(file.Get<TCanvas>((path + "SC1_U_seg16_16").c_str()) == nullptr);
+    const std::string other = "Channels/192.0.2.10/" + std::string(leaf) + "/SC1_U_seg16_16";
+    auto* last = file.Get<TCanvas>(other.c_str());
+    CHECK(last != nullptr);
+    if (last) CHECK(last->GetPad(1)->GetPrimitive("ch10") != nullptr);
+  }
+  auto* ac = file.Get<TCanvas>("Channels/192.0.2.16/tot_channels/AC_SUM_seg00_07");
+  CHECK(ac != nullptr);
+  if (ac) {
+    auto* hist = dynamic_cast<TH1D*>(ac->GetPad(5)->GetPrimitive("ch08"));
+    CHECK(hist != nullptr);
+    if (hist) CHECK_EQ(At(hist, 10), 1.0);
+  }
+}
+
+void TestRefcChannelPlots() {
+  auto config = LeadingConfig();
+  config.t1Leading = {-100, 100, -100, 100, 1};
+  config.detectors.planes.push_back(e88::Plane{"SC", 1, 0, 1, 2, "LT"});
+  config.detectors.planes.push_back(e88::Plane{"REFC", 0, 0, 3, 2, "LT"});
+  config.detectors.planes.push_back(e88::Plane{"REFC", 0, 1, 3, 2, "LT"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 0, 4, 0, 0, "SC2-U"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 1, 4, 0, 1, "SC2-D"});
+  const std::uint32_t fem = 0xc0a80a23;
+  const int channels[2][2][3] = {{{1,3,10},{6,8,13}},{{2,4,11},{5,9,12}}};
+  std::vector<std::uint64_t> hits;
+  for (int layer = 0; layer < 2; ++layer) for (int side = 0; side < 2; ++side) for (int seg = 0; seg < 3; ++seg) {
+    const int ch = channels[layer][side][seg];
+    config.channels.channels.push_back(e88::MappedChannel{fem, ch, 5 + layer, seg, side, "REFC-" + std::to_string(ch)});
+    hits.push_back(Hit(ch, 1050, 10));
+  }
+  hits.push_back(Hit(1, 1060, 0));
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup s(config);
+  s.Feed(1, {Frame(kFem, ::SubTimeFrame::TDC64H, 1,
+                   {Hit(0, 990), Hit(1, 1010), Hit(0, 1090), Hit(1, 1110), Hit(4, 1030), Hit(5, 1030),
+                    Hit(4, 1130), Hit(5, 1130), Hit(6, 1120)}),
+             Frame(kReceiver, ::SubTimeFrame::TDC64H, 1, {Hit(0, 1020), Hit(1, 1040)}),
+             Frame(fem, ::SubTimeFrame::TDC64H, 1, hits)});
+  CHECK_EQ(s.module->LeadingMinusScPair(fem, 1, 0)->GetEntries(), 4.0);
+  CHECK_EQ(s.module->LeadingMinusScPair(fem, 1, 1)->GetEntries(), 2.0);
+  CHECK_EQ(At(s.module->LeadingMinusScPair(fem, 1, 0), 50), 1.0);
+  CHECK_EQ(At(s.module->LeadingMinusScPair(fem, 1, 0), -50), 1.0);
+  CHECK_EQ(At(s.module->TotVsLeadingMinusScPair(fem, 1, 1), 20, 10), 1.0);
+  CHECK_EQ(s.module->TotVsLeadingMinusScPair(fem, 1, 0)->GetEntries(), 2.0);
+  CHECK_EQ(s.module->T1Leading(fem, 1)->GetEntries(), 2.0);
+  CHECK_EQ(At(s.module->TotVsT1Leading(fem, 1), 70, 10), 1.0);
+  CHECK_EQ(s.module->MrpcMinusSc()->GetEntries(), 6.0);
+  CHECK_EQ(s.module->Pairs(5), std::uint64_t{0});
+  CHECK_EQ(std::string(s.module->LeadingMinusScPair(fem, 1, 0)->GetXaxis()->GetTitle()),
+           std::string("REFC leading time - SC1 pair mean time [ns]"));
+  auto check = [&](bool reset) {
+    TMemFile file("refc_canvases.root", "RECREATE");
+    s.registry.Write(&file);
+    for (const auto& leaf : {"t1_minus_leading", "leading_minus_sc1_pair", "leading_minus_sc2_pair",
+                            "tot_vs_leading_minus_sc1_pair", "tot_vs_leading_minus_sc2_pair", "tot_channels"}) {
+      const std::string prefix = "Channels/192.168.10.35/" + std::string(leaf) + "/";
+      for (int layer = 0; layer < 2; ++layer) for (int side = 0; side < 2; ++side) {
+        const std::string name = "REFC_layer" + std::to_string(layer) + (side ? "_D" : "_U");
+        auto* canvas = file.Get<TCanvas>((prefix + name).c_str());
+        CHECK(canvas != nullptr);
+        if (!canvas) continue;
+        for (int seg = 0; seg < 3; ++seg) {
+          const int ch = channels[layer][side][seg];
+          const std::string histName = "ch" + std::string(ch < 10 ? "0" : "") + std::to_string(ch);
+          auto* hist = dynamic_cast<TH1*>(canvas->GetPad(seg + 1)->GetPrimitive(histName.c_str()));
+          CHECK(hist != nullptr);
+          if (hist) CHECK(reset ? hist->GetEntries() == 0 : hist->GetEntries() > 0);
+          CHECK(file.Get<TH1>((prefix + histName).c_str()) != nullptr);
+        }
+        CHECK(canvas->GetPad(4)->GetListOfPrimitives()->GetSize() == 0);
+      }
+    }
+    auto* tot = file.Get<TH1D>("Channels/192.168.10.35/tot_channels/ch01");
+    CHECK(tot != nullptr);
+    if (tot) CHECK_EQ(tot->GetEntries(), reset ? 0.0 : 1.0);
+  };
+  check(false);
+  s.engine.Reset();
+  check(true);
+}
+
+void TestAcChannelPlots() {
+  auto config = LeadingConfig();
+  config.t1Leading = {-400, 400, -400, 400, 4};
+  config.settings.Set("window.AC", {"-100", "100"});
+  config.settings.Set("window.AC_SUM_QTC", {"-100", "300"});
+  config.detectors.planes[2].nSegments = 16;
+  config.channels.channels.erase(config.channels.channels.begin() + 7);
+  config.detectors.planes.push_back(e88::Plane{"AC", 0, 1, 16, 1, "LT"});
+  config.detectors.planes.push_back(e88::Plane{"AC", 1, 0, 8, 1, "LT"});
+  config.detectors.planes.push_back(e88::Plane{"AC", 2, 0, 8, 1, "LT"});
+  config.detectors.planes.push_back(e88::Plane{"SC", 1, 0, 1, 2, "LT"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 0, 7, 0, 0, "SC2-U"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 1, 7, 0, 1, "SC2-D"});
+  const std::uint32_t fem = 0xc0a80a22;
+  auto channel = [](int group, int seg) {
+    if (group < 2) return (group == 0 ? 32 : 16) + (seg + 1) % 16;
+    return group == 2 ? 49 + seg : seg == 7 ? 48 : 57 + seg;
+  };
+  std::vector<std::uint64_t> hits;
+  for (int group = 0; group < 4; ++group) for (int seg = 0; seg < (group < 2 ? 16 : 8); ++seg) {
+    const int ch = channel(group, seg);
+    config.channels.channels.push_back(e88::MappedChannel{fem, ch, group == 0 ? 2 : group + 3, seg, 0,
+                                                        "AC-" + std::to_string(ch)});
+    hits.push_back(Hit(ch, group == 1 ? 1250 : 1050, 10));
+  }
+  hits.push_back(Hit(17, 1300, 0));
+  hits.push_back((std::uint64_t{format::kThrottlingT1Start} << 58) | (std::uint64_t{33} << 51));
+  config.channels.byAddress.clear();
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup s(config);
+  s.Feed(1, {Frame(kFem, ::SubTimeFrame::TDC64H, 1,
+                   {Hit(0, 990), Hit(1, 1010), Hit(0, 1090), Hit(1, 1110), Hit(4, 1030), Hit(5, 1030),
+                    Hit(4, 1130), Hit(5, 1130), Hit(6, 1300)}),
+             Frame(kReceiver, ::SubTimeFrame::TDC64H, 1, {Hit(0, 1020), Hit(1, 1040)}),
+             Frame(fem, ::SubTimeFrame::TDC64H, 1, hits)});
+  CHECK_EQ(s.module->LeadingMinusScPair(fem, 33, 0)->GetEntries(), 2.0);
+  CHECK_EQ(s.module->TotVsLeadingMinusScPair(fem, 33, 0)->GetEntries(), 0.0);
+  CHECK_EQ(s.module->TotVsT1Leading(fem, 33)->GetEntries(), 0.0);
+  CHECK_EQ(s.module->T1Leading(fem, 33)->GetEntries(), 1.0);
+  CHECK_EQ(s.module->LeadingMinusScPair(fem, 17, 0)->GetEntries(), 3.0);
+  CHECK_EQ(At(s.module->LeadingMinusScPair(fem, 17, 0), 250), 1.0);
+  CHECK_EQ(s.module->LeadingMinusScPair(fem, 17, 0)->GetXaxis()->GetXmax(), 300.0);
+  CHECK_EQ(s.module->LeadingMinusScPair(fem, 34, 0)->GetXaxis()->GetXmax(), 100.0);
+  CHECK_EQ(At(s.module->TotVsLeadingMinusScPair(fem, 17, 1), 220, 10), 1.0);
+  CHECK_EQ(s.module->TotVsLeadingMinusScPair(fem, 17, 0)->GetEntries(), 2.0);
+  CHECK_EQ(s.module->MrpcMinusSc()->GetEntries(), 6.0);
+  TMemFile file("ac_canvases.root", "RECREATE");
+  s.registry.Write(&file);
+  const std::string groups[] = {"AC_SUM", "AC_SUM_QTC", "AC_AC1_CH", "AC_AC2_CH"};
+  for (const auto& leaf : {"t1_minus_leading", "leading_minus_sc1_pair", "leading_minus_sc2_pair",
+                          "tot_vs_leading_minus_sc1_pair", "tot_vs_leading_minus_sc2_pair", "tot_channels"}) {
+    const std::string prefix = "Channels/192.168.10.34/" + std::string(leaf) + "/";
+    for (int group = 0; group < 4; ++group) for (int block = 0; block < (group < 2 ? 2 : 1); ++block) {
+      const std::string name = groups[group] + (group >= 2 ? "" : block == 0 ? "_seg00_07" : "_seg08_15");
+      auto* canvas = file.Get<TCanvas>((prefix + name).c_str());
+      CHECK(canvas != nullptr);
+      if (!canvas) continue;
+      for (int slot = 0; slot < 8; ++slot) {
+        const int ch = channel(group, block * 8 + slot);
+        const std::string histName = "ch" + std::to_string(ch);
+        auto* hist = dynamic_cast<TH1*>(canvas->GetPad(slot + 1)->GetPrimitive(histName.c_str()));
+        CHECK(hist != nullptr);
+        if (hist) CHECK(hist->GetEntries() > 0 || ch == 33);
+        CHECK(file.Get<TH1>((prefix + histName).c_str()) != nullptr);
+      }
+    }
+  }
+  auto* tot = file.Get<TH1D>("Channels/192.168.10.34/tot_channels/ch17");
+  CHECK(tot != nullptr);
+  if (tot) CHECK_EQ(tot->GetEntries(), 1.0);
+  s.engine.Reset();
+  CHECK_EQ(s.module->LeadingMinusScPair(fem, 17, 0)->GetEntries(), 0.0);
+  CHECK_EQ(s.module->TotVsLeadingMinusScPair(fem, 17, 0)->GetEntries(), 0.0);
+}
+
+void TestT1ClusterSelection() {
+  auto config = LeadingConfig();
+  config.settings.Set("matrix_t1_sc", {"100", "120"});
+  config.settings.Set("matrix_t1_mrpc", {"50", "80"});
+  LeadingSetup s(config);
+  const auto* h = s.module->T1ClusterMatrix();
+  CHECK(h);
+  if (!h) return;
+  auto feed = [&](unsigned frame, double sc, double mrpc, bool trigger = true) {
+    std::vector<std::uint64_t> hits = {Hit(0, sc, 0), Hit(1, sc, 0), Hit(4, mrpc, 0), Hit(5, mrpc, 0)};
+    if (trigger) hits.push_back(Hit(6, 1000, 0));
+    s.FeedHits(frame, std::move(hits));
+  };
+  feed(1, 900, 940);
+  CHECK_EQ(At(h, 0, 0), 1.0);
+  feed(2, 880, 940);
+  feed(3, 900, 920);
+  feed(4, 901, 940);
+  feed(5, 900, 951);
+  feed(6, 900, 940, false);
+  s.FeedHits(7, {Hit(0, 900), Hit(4, 940), Hit(5, 940), Hit(6, 1000)});
+  s.FeedHits(8, {Hit(0, 900), Hit(1, 900), Hit(4, 940), Hit(6, 1000)});
+  s.FeedHits(9, {Hit(0, 870), Hit(1, 930), Hit(4, 940), Hit(5, 940), Hit(6, 1000)});
+  s.FeedHits(10, {Hit(0, 900), Hit(1, 900), Hit(4, 910), Hit(5, 970), Hit(6, 1000)});
+  CHECK_EQ(h->GetEntries(), 1.0);
+  feed(11, 899, 939);
+  CHECK_EQ(h->GetEntries(), 2.0);
+  s.engine.EndRun();
+  CHECK_EQ(h->GetEntries(), 2.0);
+}
+
+void TestT1ClusterMapping() {
+  auto config = LeadingConfig();
+  config.detectors.planes[0].nSegments = 43;
+  config.detectors.planes[1].nSegments = 24;
+  config.detectors.planes.push_back(e88::Plane{"SC", 1, 0, 43, 2, "LT"});
+  auto pair = [&](int ch, int plane, int segment) {
+    for (int side = 0; side < 2; ++side)
+      config.channels.channels.push_back(e88::MappedChannel{kFem, ch + side, plane, segment, side,
+                                                            "matrix" + std::to_string(ch + side)});
+  };
+  pair(10, 0, 2);
+  pair(12, 0, 41);
+  pair(14, 0, 42);
+  pair(16, 4, 0);
+  pair(18, 4, 1);
+  pair(20, 4, 42);
+  pair(22, 1, 1);
+  pair(24, 1, 7);
+  pair(26, 1, 8);
+  pair(28, 1, 15);
+  pair(30, 1, 16);
+  pair(32, 1, 23);
+  config.channels.byAddress.clear();
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup s(config);
+  const auto* h = s.module->T1ClusterMatrix();
+  CHECK_EQ(h->GetNbinsX(), 22);
+  CHECK_EQ(h->GetNbinsY(), 12);
+  std::vector<std::uint64_t> hits = {Hit(6, 1300), Hit(6, 1320)};
+  for (const auto& sc : std::vector<std::pair<int, double>>{{0, 1000}, {2, 1000}, {10, 1030}, {12, 1060},
+                                                         {14, 1090}, {16, 1000}, {18, 1000}, {20, 1090}}) {
+    hits.push_back(Hit(sc.first, sc.second - 5));
+    hits.push_back(Hit(sc.first + 1, sc.second + 5));
+  }
+  for (int ch : {4, 22, 24, 26, 28, 30, 32}) for (double t : {1005., 1035., 1065., 1095.}) {
+    hits.push_back(Hit(ch, t));
+    hits.push_back(Hit(ch + 1, t));
+  }
+  for (int ch : {0, 1, 4, 5}) hits.push_back(Hit(ch, 1020));
+  s.FeedHits(1, hits);
+  CHECK_EQ(h->GetEntries(), 48.0);
+  CHECK_EQ(s.module->ScMrpcClusterMatrix()->GetEntries(), 24.0);
+  for (int x : {0, 1, 20, 21})
+    for (int y : {0, 3, 4, 7, 8, 11}) {
+      CHECK_EQ(At(h, x, y), 2.0);
+      CHECK_EQ(At(s.module->ScMrpcClusterMatrix(), x, y), 1.0);
+    }
+  CHECK_EQ(At(h, 2, 0), 0.0);
+  CHECK_EQ(h->GetXaxis()->GetXmax(), 21.5);
+  s.FeedHits(2, {Hit(6, 1100)});
+  CHECK_EQ(h->GetEntries(), 48.0);
+  s.engine.Update();
+  TMemFile output("t1-cluster.root", "RECREATE");
+  s.registry.Write(&output);
+  CHECK(output.Get<TH2D>("DAQ/analysis/t1_sc_mrpc_cluster"));
+  auto* canvas = output.Get<TCanvas>("DAQ/analysis/t1_sc_mrpc_cluster_canvas");
+  CHECK(canvas);
+  if (canvas) {
+    auto* saved = dynamic_cast<TH2D*>(canvas->GetPrimitive("t1_sc_mrpc_cluster"));
+    CHECK(saved);
+    if (saved) CHECK_EQ(saved->GetEntries(), 48.0);
+  }
+  s.engine.Reset();
+  CHECK_EQ(h->GetEntries(), 0.0);
+  s.FeedHits(3, hits);
+  CHECK_EQ(h->GetEntries(), 48.0);
+  s.engine.BeginRun({2});
+  CHECK_EQ(h->GetEntries(), 0.0);
+}
+
+void TestT1ClusterFrames() {
+  LeadingSetup s;
+  const auto* h = s.module->T1ClusterMatrix();
+  const std::vector<std::uint64_t> tail = {Hit(0, 524278, 0), Hit(1, 524278, 0),
+                                           Hit(4, 524278, 0), Hit(5, 524278, 0)};
+  s.FeedHits(10, tail);
+  s.FeedHits(11, {Hit(6, 10)});
+  CHECK_EQ(h->GetEntries(), 1.0);
+  s.FeedHits(12, {});
+  CHECK_EQ(h->GetEntries(), 1.0);
+  s.FeedHits(20, tail);
+  s.FeedHits(22, {Hit(6, 10)});
+  CHECK_EQ(h->GetEntries(), 1.0);
+  s.FeedHits(23, tail);
+  s.engine.Reset();
+  s.FeedHits(24, {Hit(6, 10)});
+  CHECK_EQ(h->GetEntries(), 0.0);
+
+  auto config = LeadingConfig();
+  config.settings.Set("matrix_t1_sc", {"-100", "100"});
+  config.settings.Set("matrix_t1_mrpc", {"-100", "100"});
+  LeadingSetup delayed(config);
+  const auto* dh = delayed.module->T1ClusterMatrix();
+  auto withTrigger = tail;
+  withTrigger.push_back(Hit(6, 524278, 0));
+  delayed.FeedHits(10, withTrigger);
+  CHECK_EQ(dh->GetEntries(), 0.0);
+  delayed.FeedHits(11, {Hit(0, 20), Hit(1, 20), Hit(4, 20), Hit(5, 20)});
+  CHECK_EQ(dh->GetEntries(), 1.0);
+  delayed.FeedHits(12, {});
+  CHECK_EQ(dh->GetEntries(), 1.0);
+  delayed.FeedHits(13, withTrigger);
+  delayed.engine.EndRun();
+  CHECK_EQ(dh->GetEntries(), 2.0);
+  delayed.engine.EndRun();
+  CHECK_EQ(dh->GetEntries(), 2.0);
+
+  LeadingSetup future(config);
+  future.FeedHits(10, {Hit(6, 524278, 0)});
+  future.FeedHits(11, {Hit(0, 20), Hit(1, 20), Hit(4, 20), Hit(5, 20)});
+  CHECK_EQ(future.module->T1ClusterMatrix()->GetEntries(), 1.0);
+
+  LeadingSetup sampled(LeadingConfig(), 2);
+  sampled.FeedHits(10, tail);
+  sampled.FeedHits(11, {});
+  sampled.FeedHits(12, {Hit(6, 10)});
+  CHECK_EQ(sampled.module->T1ClusterMatrix()->GetEntries(), 0.0);
+
+  LeadingSetup wrapped;
+  wrapped.FeedHits(0xFFFFFF, tail);
+  wrapped.FeedHits(0, {Hit(6, 10)});
+  CHECK_EQ(wrapped.module->T1ClusterMatrix()->GetEntries(), 1.0);
+
+  config = LeadingConfig();
+  config.channels.channels[6].femId = kReceiver;
+  config.channels.byAddress.clear();
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup boards(config);
+  const auto* bh = boards.module->T1ClusterMatrix();
+  auto detector = [&](unsigned frame, unsigned triggerFrame, std::uint16_t flags = 0) {
+    boards.Feed(frame, {Frame(kFem, ::SubTimeFrame::TDC64H, frame, tail),
+                         Frame(kReceiver, ::SubTimeFrame::TDC64H, triggerFrame, {})}, flags);
+  };
+  auto trigger = [&](unsigned frame) {
+    boards.Feed(frame, {Frame(kFem, ::SubTimeFrame::TDC64H, frame, {}),
+                         Frame(kReceiver, ::SubTimeFrame::TDC64H, frame, {Hit(6, 10)})});
+  };
+  detector(10, 10);
+  trigger(11);
+  CHECK_EQ(bh->GetEntries(), 1.0);
+  detector(20, 19);
+  trigger(21);
+  detector(30, 30, ::TimeFrame::TF_INCOMPLETE);
+  trigger(31);
+  detector(40, 40);
+  const std::uint64_t malformed = 0;
+  CHECK(!boards.engine.Process(reinterpret_cast<const std::uint8_t*>(&malformed), sizeof(malformed)));
+  trigger(41);
+  CHECK_EQ(bh->GetEntries(), 1.0);
+}
+
+void TestT1ClusterSettings() {
+  CHECK(e88::Settings::KnownKey("matrix_t1_sc"));
+  CHECK(e88::Settings::KnownKey("matrix_t1_mrpc"));
+  for (const auto& values : std::vector<std::vector<std::string>>{
+           {"0"}, {"0", "1", "2"}, {"100", "0"}, {"1", "1"}, {"nan", "100"},
+           {"0", "inf"}, {"word", "100"}, {"0", "524288"}}) {
+    for (const char* key : {"matrix_t1_sc", "matrix_t1_mrpc"}) {
+      auto config = LeadingConfig();
+      config.settings.Set(key, values);
+      bool rejected = false;
+      try { e88::E88Module invalid(config); }
+      catch (const std::invalid_argument&) { rejected = true; }
+      CHECK(rejected);
+    }
+  }
+}
+
+void TestScMrpcClusterSelection() {
+  auto config = LeadingConfig();
+  config.settings.Set("matrix_t1_sc", {"1000", "1100"});
+  config.settings.Set("matrix_t1_mrpc", {"1000", "1100"});
+  config.channels.channels[6].name = "other_trigger";
+  LeadingSetup s(config);
+  const auto* h = s.module->ScMrpcClusterMatrix();
+  CHECK_EQ(h->GetNbinsX(), 22);
+  CHECK_EQ(h->GetNbinsY(), 12);
+  auto feed = [&](unsigned frame, double mrpc) {
+    s.FeedHits(frame, {Hit(0, 1000, 0), Hit(1, 1000, 0), Hit(4, mrpc, 0), Hit(5, mrpc, 0)});
+  };
+  feed(1, 990);
+  CHECK_EQ(h->GetEntries(), 1.0);
+  feed(2, 1049);
+  CHECK_EQ(h->GetEntries(), 2.0);
+  feed(3, 1050);
+  feed(4, 949);
+  s.FeedHits(5, {Hit(0, 1000), Hit(4, 1000), Hit(5, 1000)});
+  s.FeedHits(6, {Hit(0, 1000), Hit(1, 1000), Hit(4, 1000)});
+  s.FeedHits(7, {Hit(0, 970), Hit(1, 1030), Hit(4, 1000), Hit(5, 1000)});
+  s.FeedHits(8, {Hit(0, 1000), Hit(1, 1000), Hit(4, 970), Hit(5, 1030)});
+  CHECK_EQ(h->GetEntries(), 2.0);
+  CHECK_EQ(s.module->T1ClusterMatrix()->GetEntries(), 0.0);
+  s.engine.EndRun();
+  CHECK_EQ(h->GetEntries(), 2.0);
+}
+
+void TestScMrpcClusterWindows() {
+  LeadingSetup s;
+  const auto* h = s.module->ScMrpcClusterMatrix();
+  std::vector<std::uint64_t> hits = {Hit(0, 950), Hit(1, 950)};
+  for (double time : {1200., 1199., 1100., 1099., 1000.}) {
+    for (int ch : {0, 1, 2, 3, 4, 5}) hits.push_back(Hit(ch, time, 0));
+  }
+  s.FeedHits(1, hits);
+  CHECK_EQ(At(h, 0, 0), 2.0);
+  s.engine.Update();
+  TMemFile output("sc-mrpc-cluster.root", "RECREATE");
+  s.registry.Write(&output);
+  CHECK(output.Get<TH2D>("DAQ/analysis/sc_mrpc_cluster_100ns"));
+  auto* canvas = output.Get<TCanvas>("DAQ/analysis/sc_mrpc_cluster_100ns_canvas");
+  CHECK(canvas);
+  if (canvas) {
+    auto* saved = dynamic_cast<TH2D*>(canvas->GetPrimitive("sc_mrpc_cluster_100ns"));
+    CHECK(saved);
+    if (saved) CHECK_EQ(saved->GetEntries(), 2.0);
+  }
+  s.engine.Reset();
+  CHECK_EQ(h->GetEntries(), 0.0);
+  s.FeedHits(2, hits);
+  CHECK_EQ(h->GetEntries(), 2.0);
+  s.engine.BeginRun({2});
+  CHECK_EQ(h->GetEntries(), 0.0);
+
+  auto config = LeadingConfig();
+  config.detectors.planes[0].nSegments = 3;
+  config.detectors.planes[1].nSegments = 3;
+  for (int side = 0; side < 2; ++side) {
+    config.channels.channels.push_back(e88::MappedChannel{kFem, 10 + side, 0, 2, side, "SC2" + std::to_string(side)});
+    config.channels.channels.push_back(e88::MappedChannel{kFem, 12 + side, 1, 2, side, "MRPC2" + std::to_string(side)});
+  }
+  config.channels.byAddress.clear();
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup diagonal(config);
+  diagonal.FeedHits(1, {Hit(0, 1000), Hit(1, 1000), Hit(10, 1080), Hit(11, 1080),
+                         Hit(4, 1020), Hit(5, 1020), Hit(12, 1120), Hit(13, 1120)});
+  const auto* d = diagonal.module->ScMrpcClusterMatrix();
+  CHECK_EQ(d->GetEntries(), 2.0);
+  CHECK_EQ(At(d, 0, 0), 1.0);
+  CHECK_EQ(At(d, 1, 1), 1.0);
+  CHECK_EQ(At(d, 0, 1), 0.0);
+  CHECK_EQ(At(d, 1, 0), 0.0);
+}
+
+void TestScMrpcClusterFrames() {
+  auto config = LeadingConfig();
+  config.channels.channels[6].femId = kReceiver;
+  config.channels.byAddress.clear();
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup s(config);
+  const auto* h = s.module->ScMrpcClusterMatrix();
+  const std::vector<std::uint64_t> scTail = {Hit(0, 524268, 0), Hit(1, 524268, 0)};
+  const std::vector<std::uint64_t> mrpcTail = {Hit(4, 524283, 0), Hit(5, 524283, 0)};
+  s.FeedHits(10, scTail);
+  s.FeedHits(11, {Hit(4, 20), Hit(5, 20)});
+  CHECK_EQ(h->GetEntries(), 1.0);
+  s.FeedHits(12, {});
+  CHECK_EQ(h->GetEntries(), 1.0);
+  s.FeedHits(20, mrpcTail);
+  s.FeedHits(21, {Hit(0, 5), Hit(1, 5)});
+  CHECK_EQ(h->GetEntries(), 2.0);
+  s.FeedHits(30, {Hit(0, 524228, 0), Hit(1, 524228, 0), Hit(4, 524238, 0), Hit(5, 524238, 0)});
+  CHECK_EQ(h->GetEntries(), 3.0);
+  s.FeedHits(31, {Hit(0, 10), Hit(1, 10), Hit(4, 20), Hit(5, 20),
+                   Hit(0, 40), Hit(1, 40), Hit(4, 45), Hit(5, 45)});
+  CHECK_EQ(h->GetEntries(), 4.0);
+  s.FeedHits(40, scTail);
+  s.FeedHits(42, {Hit(4, 20), Hit(5, 20)});
+  s.Feed(50, {Frame(kFem, ::SubTimeFrame::TDC64H, 50, scTail)}, ::TimeFrame::TF_INCOMPLETE);
+  s.FeedHits(51, {Hit(4, 20), Hit(5, 20)});
+  s.FeedHits(60, scTail);
+  const std::uint64_t malformed = 0;
+  CHECK(!s.engine.Process(reinterpret_cast<const std::uint8_t*>(&malformed), sizeof(malformed)));
+  s.FeedHits(61, {Hit(4, 20), Hit(5, 20)});
+  CHECK_EQ(h->GetEntries(), 4.0);
+  s.FeedHits(70, scTail);
+  s.engine.Reset();
+  s.FeedHits(71, {Hit(4, 20), Hit(5, 20)});
+  CHECK_EQ(h->GetEntries(), 0.0);
+  auto both = scTail;
+  both.insert(both.end(), mrpcTail.begin(), mrpcTail.end());
+  s.FeedHits(80, both);
+  CHECK_EQ(h->GetEntries(), 0.0);
+  s.engine.EndRun();
+  CHECK_EQ(h->GetEntries(), 1.0);
+  s.engine.EndRun();
+  CHECK_EQ(h->GetEntries(), 1.0);
+  LeadingSetup sampled(config, 2);
+  sampled.FeedHits(10, scTail);
+  sampled.FeedHits(11, {});
+  sampled.FeedHits(12, {Hit(4, 20), Hit(5, 20)});
+  CHECK_EQ(sampled.module->ScMrpcClusterMatrix()->GetEntries(), 0.0);
+  LeadingSetup wrapped(config);
+  wrapped.FeedHits(0xFFFFFF, scTail);
+  wrapped.FeedHits(0, {Hit(4, 20), Hit(5, 20)});
+  CHECK_EQ(wrapped.module->ScMrpcClusterMatrix()->GetEntries(), 1.0);
+}
+
+void TestT1TightSelection() {
+  LeadingSetup s;
+  const auto* h = s.module->T1TightClusterMatrix();
+  CHECK(h);
+  if (!h) return;
+  auto feed = [&](unsigned frame, double sc, double mrpc, bool trigger = true) {
+    std::vector<std::uint64_t> hits = {Hit(0, sc - 5, 0), Hit(1, sc + 5, 0),
+                                       Hit(4, mrpc, 0), Hit(5, mrpc, 0)};
+    if (trigger) hits.push_back(Hit(6, 1000, 0));
+    s.FeedHits(frame, std::move(hits));
+  };
+  feed(1, 760, 750);
+  CHECK_EQ(h->GetEntries(), 1.0);
+  feed(2, 780, 780);
+  CHECK_EQ(h->GetEntries(), 2.0);
+  feed(3, 740, 740);
+  feed(4, 781, 781);
+  feed(5, 760, 810);
+  feed(6, 760, 749);
+  feed(7, 760, 760, false);
+  CHECK_EQ(h->GetEntries(), 2.0);
+  feed(8, 741, 790);
+  CHECK_EQ(h->GetEntries(), 3.0);
+  s.FeedHits(9, {Hit(0, 760), Hit(4, 760), Hit(5, 760), Hit(6, 1000)});
+  s.FeedHits(10, {Hit(0, 730), Hit(1, 790), Hit(4, 760), Hit(5, 760), Hit(6, 1000)});
+  CHECK_EQ(h->GetEntries(), 3.0);
+  s.FeedHits(11, {Hit(0, 760), Hit(1, 760), Hit(2, 700), Hit(3, 700),
+                   Hit(4, 700), Hit(5, 700), Hit(6, 1000)});
+  s.FeedHits(12, {Hit(0, 760), Hit(1, 760), Hit(4, 950), Hit(5, 950),
+                   Hit(6, 1000), Hit(6, 1200)});
+  CHECK_EQ(h->GetEntries(), 3.0);
+  s.engine.EndRun();
+  CHECK_EQ(h->GetEntries(), 3.0);
+}
+
+void TestT1TightPairMean() {
+  auto config = LeadingConfig();
+  config.settings.Set("matrix_t1_sc", {"0", "1"});
+  config.settings.Set("matrix_t1_mrpc", {"0", "1"});
+  LeadingSetup s(config);
+  const auto* h = s.module->T1TightClusterMatrix();
+  auto feed = [&](unsigned frame, double up, double down) {
+    s.FeedHits(frame, {Hit(0, 760, 0), Hit(1, 760, 0), Hit(4, up, 0), Hit(5, down, 0), Hit(6, 1000, 0)});
+  };
+  feed(1, 748, 780);
+  feed(2, 780, 748);
+  CHECK_EQ(h->GetEntries(), 2.0);
+  feed(3, 800, 830);
+  feed(4, 830, 800);
+  feed(5, 751, 825);
+  s.FeedHits(6, {Hit(0, 760), Hit(1, 760), Hit(4, 770), Hit(6, 1000)});
+  CHECK_EQ(h->GetEntries(), 2.0);
+  feed(7, 750, 799);
+  feed(8, 829, 780);
+  CHECK_EQ(h->GetEntries(), 4.0);
+  feed(9, 725, 775);
+  feed(10, 775, 725);
+  CHECK_EQ(h->GetEntries(), 6.0);
+  feed(11, 724, 774);
+  feed(12, 785, 835);
+  feed(13, 835, 785);
+  CHECK_EQ(h->GetEntries(), 6.0);
+  feed(14, 784, 834);
+  CHECK_EQ(h->GetEntries(), 7.0);
+  CHECK_EQ(s.module->T1ClusterMatrix()->GetEntries(), 0.0);
+}
+
+void TestT1TightMappingAndReset() {
+  auto config = LeadingConfig();
+  config.detectors.planes[1].nSegments = 24;
+  config.detectors.planes.push_back(e88::Plane{"SC", 1, 0, 43, 2, "LT"});
+  for (int side = 0; side < 2; ++side) {
+    config.channels.channels.push_back(e88::MappedChannel{kFem, 10 + side, 4, 42, side, "SC2last" + std::to_string(side)});
+    config.channels.channels.push_back(e88::MappedChannel{kFem, 12 + side, 1, 23, side, "MRPClast" + std::to_string(side)});
+    config.channels.channels.push_back(e88::MappedChannel{kFem, 14 + side, 1, 1, side, "MRPCsecond" + std::to_string(side)});
+  }
+  config.channels.byAddress.clear();
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup s(config);
+  const auto* h = s.module->T1TightClusterMatrix();
+  CHECK_EQ(h->GetNbinsX(), 22);
+  CHECK_EQ(h->GetNbinsY(), 12);
+  const std::vector<std::uint64_t> hits = {Hit(0, 755), Hit(1, 765), Hit(2, 760), Hit(3, 760),
+      Hit(10, 785), Hit(11, 795), Hit(4, 770), Hit(5, 780), Hit(4, 790), Hit(5, 800),
+      Hit(12, 780), Hit(13, 790), Hit(14, 770), Hit(15, 780), Hit(6, 1010), Hit(6, 1015)};
+  s.FeedHits(1, hits);
+  CHECK_EQ(h->GetEntries(), 8.0);
+  for (int x : {0, 21}) for (int y : {0, 11}) CHECK_EQ(At(h, x, y), 2.0);
+  CHECK_EQ(h->GetXaxis()->GetXmax(), 21.5);
+  s.engine.Update();
+  TMemFile output("tight-matrix.root", "RECREATE");
+  s.registry.Write(&output);
+  CHECK(output.Get<TH2D>("DAQ/analysis/t1_sc_mrpc_cluster_tight"));
+  auto* canvas = output.Get<TCanvas>("DAQ/analysis/t1_sc_mrpc_cluster_tight_canvas");
+  CHECK(canvas);
+  if (canvas) {
+    auto* saved = dynamic_cast<TH2D*>(canvas->GetPrimitive("t1_sc_mrpc_cluster_tight"));
+    CHECK(saved);
+    if (saved) CHECK_EQ(saved->GetEntries(), 8.0);
+  }
+  s.engine.Reset();
+  CHECK_EQ(h->GetEntries(), 0.0);
+  s.FeedHits(2, hits);
+  CHECK_EQ(h->GetEntries(), 8.0);
+  s.engine.BeginRun({2});
+  CHECK_EQ(h->GetEntries(), 0.0);
+}
+
+void TestMergedScClusterSelection() {
+  auto config = LeadingConfig();
+  config.detectors.planes.push_back(e88::Plane{"SC", 1, 0, 2, 2, "LT"});
+  for (int segment = 0; segment < 2; ++segment)
+    for (int side = 0; side < 2; ++side) {
+      const int ch = 10 + segment * 2 + side;
+      config.channels.channels.push_back(e88::MappedChannel{kFem, ch, 4, segment, side,
+                                                            "SC2" + std::to_string(ch)});
+    }
+  config.channels.byAddress.clear();
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup s(config);
+  const auto* t1 = s.module->T1ClusterMatrix();
+  const auto* tight = s.module->T1TightClusterMatrix();
+  const auto* coincidence = s.module->ScMrpcClusterMatrix();
+  auto check = [&](double regular, double selected) {
+    for (const auto* h : {t1, tight, coincidence}) {
+      CHECK_EQ(h->GetNbinsX(), 22);
+      CHECK_EQ(h->GetNbinsY(), 12);
+      const double expected = h == tight ? selected : regular;
+      CHECK_EQ(h->GetEntries(), expected);
+      CHECK_EQ(At(h, 0, 0), expected);
+    }
+  };
+  std::vector<std::uint64_t> hits = {Hit(4, 770), Hit(5, 770), Hit(6, 1000)};
+  for (int ch : {0, 1, 2, 3, 10, 11, 12, 13}) hits.push_back(Hit(ch, 760));
+  s.FeedHits(1, hits);
+  check(1, 1);
+  s.FeedHits(2, {Hit(10, 760), Hit(11, 760), Hit(4, 770), Hit(5, 770), Hit(6, 1000)});
+  check(2, 2);
+  s.FeedHits(3, {Hit(0, 760), Hit(11, 760), Hit(4, 770), Hit(5, 770), Hit(6, 1000)});
+  check(2, 2);
+  s.FeedHits(4, {Hit(0, 720), Hit(1, 720), Hit(10, 800), Hit(11, 800),
+                   Hit(4, 760), Hit(5, 760), Hit(6, 1000)});
+  check(3, 2);
+  s.FeedHits(5, {Hit(0, 720), Hit(1, 720), Hit(10, 760), Hit(11, 760),
+                   Hit(4, 770), Hit(5, 770), Hit(6, 1000)});
+  check(4, 3);
+
+  LeadingSetup across(config);
+  across.FeedHits(10, {Hit(0, 524248), Hit(1, 524248), Hit(4, 524258), Hit(5, 524258)});
+  across.FeedHits(11, {Hit(10, 10), Hit(11, 10), Hit(4, 20), Hit(5, 20),
+                        Hit(10, 110), Hit(11, 110), Hit(4, 120), Hit(5, 120)});
+  CHECK_EQ(across.module->ScMrpcClusterMatrix()->GetEntries(), 2.0);
+  CHECK_EQ(At(across.module->ScMrpcClusterMatrix(), 0, 0), 2.0);
+}
+
+void TestMatrixBoundaryResetAndOutput() {
+  auto config = LeadingConfig();
+  config.matrixAcceptance.set(15 * 12 + 11);
+  config.matrixAcceptance.set(16 * 12 + 11);
+  const auto expected = e88::BoundarySegments(config.matrixAcceptance);
+  CHECK_EQ(expected.size(), std::size_t{6});
+  LeadingSetup s(config);
+  auto check = [&](const TH2D* hist) {
+    CHECK(hist);
+    if (!hist) return;
+    std::size_t found = 0;
+    TIter next(hist->GetListOfFunctions());
+    while (auto* object = next()) {
+      auto* line = dynamic_cast<TLine*>(object);
+      if (!line) continue;
+      CHECK(found < expected.size());
+      if (found < expected.size()) {
+        const auto& segment = expected[found];
+        CHECK_EQ(line->GetX1(), segment[0]);
+        CHECK_EQ(line->GetY1(), segment[1]);
+        CHECK_EQ(line->GetX2(), segment[2]);
+        CHECK_EQ(line->GetY2(), segment[3]);
+      }
+      CHECK_EQ(line->GetLineColor(), kOrange + 7);
+      CHECK_EQ(line->GetLineWidth(), 2);
+      ++found;
+    }
+    CHECK_EQ(found, expected.size());
+  };
+  for (int cycle = 0; cycle < 3; ++cycle) {
+    for (const auto* hist : {s.module->T1ClusterMatrix(), s.module->T1TightClusterMatrix(), s.module->ScMrpcClusterMatrix()}) {
+      check(hist);
+      CHECK_EQ(hist->GetEntries(), 0.0);
+    }
+    s.FeedHits(cycle + 1, {Hit(0, 760), Hit(1, 760), Hit(4, 770), Hit(5, 770), Hit(6, 1000)});
+    s.engine.Update();
+    TMemFile output("matrix-boundary.root", "RECREATE");
+    s.registry.Write(&output);
+    for (const char* name : {"t1_sc_mrpc_cluster", "t1_sc_mrpc_cluster_tight", "sc_mrpc_cluster_100ns"}) {
+      const std::string path = std::string("DAQ/analysis/") + name;
+      auto* hist = output.Get<TH2D>(path.c_str());
+      check(hist);
+      if (hist) CHECK_EQ(hist->GetEntries(), 1.0);
+      auto* canvas = output.Get<TCanvas>((path + "_canvas").c_str());
+      CHECK(canvas);
+      if (canvas) check(dynamic_cast<TH2D*>(canvas->GetPrimitive(name)));
+    }
+    if (cycle == 0) s.engine.Reset();
+    else s.engine.BeginRun({2});
+  }
+}
+
+void TestT1TightFrames() {
+  auto config = LeadingConfig();
+  config.channels.channels[6].femId = kReceiver;
+  config.channels.byAddress.clear();
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup s(config);
+  const auto* h = s.module->T1TightClusterMatrix();
+  const std::vector<std::uint64_t> tail = {Hit(0, 524048, 0), Hit(1, 524048, 0),
+                                           Hit(4, 524058, 0), Hit(5, 524068, 0)};
+  auto detector = [&](unsigned frame, unsigned triggerFrame, std::uint16_t flags = 0) {
+    s.Feed(frame, {Frame(kFem, ::SubTimeFrame::TDC64H, frame, tail),
+                   Frame(kReceiver, ::SubTimeFrame::TDC64H, triggerFrame, {})}, flags);
+  };
+  auto trigger = [&](unsigned frame) {
+    s.Feed(frame, {Frame(kFem, ::SubTimeFrame::TDC64H, frame, {}),
+                   Frame(kReceiver, ::SubTimeFrame::TDC64H, frame, {Hit(6, 0), Hit(6, 10), Hit(6, 20)})});
+  };
+  detector(10, 10);
+  trigger(11);
+  CHECK_EQ(h->GetEntries(), 2.0);
+  trigger(12);
+  CHECK_EQ(h->GetEntries(), 2.0);
+  detector(20, 19);
+  trigger(21);
+  detector(30, 30, ::TimeFrame::TF_INCOMPLETE);
+  trigger(31);
+  detector(40, 40);
+  trigger(42);
+  detector(50, 50);
+  const std::uint64_t malformed = 0;
+  CHECK(!s.engine.Process(reinterpret_cast<const std::uint8_t*>(&malformed), sizeof(malformed)));
+  trigger(51);
+  CHECK_EQ(h->GetEntries(), 2.0);
+  detector(60, 60);
+  s.engine.Reset();
+  trigger(61);
+  CHECK_EQ(h->GetEntries(), 0.0);
+
+  LeadingSetup wrapped;
+  wrapped.FeedHits(0xFFFFFF, tail);
+  wrapped.FeedHits(0, {Hit(6, 10)});
+  CHECK_EQ(wrapped.module->T1TightClusterMatrix()->GetEntries(), 1.0);
+  wrapped.FeedHits(1, {Hit(0, 524038, 0), Hit(1, 524038, 0), Hit(4, 524048, 0),
+                       Hit(5, 524048, 0), Hit(6, 524278, 0)});
+  CHECK_EQ(wrapped.module->T1TightClusterMatrix()->GetEntries(), 2.0);
+  wrapped.engine.EndRun();
+  CHECK_EQ(wrapped.module->T1TightClusterMatrix()->GetEntries(), 2.0);
+  LeadingSetup sampled(LeadingConfig(), 2);
+  sampled.FeedHits(10, tail);
+  sampled.FeedHits(11, {});
+  sampled.FeedHits(12, {Hit(6, 10)});
+  CHECK_EQ(sampled.module->T1TightClusterMatrix()->GetEntries(), 0.0);
+  LeadingSetup meanBoundary;
+  meanBoundary.FeedHits(10, {Hit(0, 524029), Hit(1, 524029), Hit(4, 523994), Hit(5, 524044)});
+  meanBoundary.FeedHits(11, {Hit(6, 0)});
+  CHECK_EQ(meanBoundary.module->T1TightClusterMatrix()->GetEntries(), 1.0);
+  config = LeadingConfig();
+  config.channels.channels[6].name = "other_trigger";
+  LeadingSetup missing(config);
+  missing.FeedHits(1, {Hit(0, 760), Hit(1, 760), Hit(4, 770), Hit(5, 770), Hit(6, 1000)});
+  CHECK_EQ(missing.module->T1TightClusterMatrix()->GetEntries(), 0.0);
+}
+
+void TestT1LeadingOptions() {
+  e88::ParamOptions options;
+  e88::T1LeadingOptions parsed;
+  std::string error;
+  options.t1ScRange = "-100:400";
+  options.t1MrpcRange = "-200:600";
+  options.t1BinNs = "0.5";
+  CHECK(e88::ParseT1LeadingOptions(options, parsed, error));
+  CHECK_EQ(parsed.scMaxNs, 400.0);
+  CHECK_EQ(parsed.mrpcMinNs, -200.0);
+  CHECK_EQ(parsed.binNs, 0.5);
+  for (const char* text : {"0", "-1", "nan", "inf", "0.3", "1tail", "0.00001"}) {
+    options.t1BinNs = text;
+    CHECK(!e88::ParseT1LeadingOptions(options, parsed, error));
+  }
+  options.t1BinNs = "1";
+  for (const char* text : {"400:-100", "1:1", "nan:100", "-100:inf", "-100:524288", "-100:100:200", "-100"}) {
+    options.t1ScRange = text;
+    CHECK(!e88::ParseT1LeadingOptions(options, parsed, error));
+  }
+  auto config = LeadingConfig();
+  config.channels.channels[6].name = "other_trigger";
+  LeadingSetup missing(config);
+  missing.FeedHits(1, {Hit(6, 1000), Hit(0, 900)});
+  missing.engine.Update();
+  CHECK_EQ(missing.module->T1Leading(kFem, 0)->GetEntries(), 0.0);
+  CHECK_EQ(missing.module->T1ClusterMatrix()->GetEntries(), 0.0);
+  bool warned = false;
+  for (const auto& warning : missing.engine.Warnings()) warned |= warning.text.find("channel named T1") != std::string::npos;
+  CHECK(warned);
+}
+
 }  // namespace
 
 int main() {
@@ -447,11 +2105,45 @@ int main() {
   if (!mkdtemp(dir)) return 1;
   gDir = dir;
   TestParams();
+  TestMatrixBoundaryConfig();
   TestSha256();
   TestRecordDecoding();
   TestModule();
   TestScMrpc();
   TestNoise();
+  TestAnalysisWithChannelPlots();
+  TestT1LeadingCombinations();
+  TestScChronologicalReferences();
+  TestScAcceptanceBoundaries();
+  TestScAcceptanceBeforeT1();
+  TestAcceptedScMatrixTof();
+  TestScAcceptanceFrames();
+  TestScPendingFrameEndRun();
+  TestRawLeadingTimingWithReconstructedTot();
+  TestT1LeadingBoundaries();
+  TestT1LeadingBoardsAndPlanes();
+  TestT1LeadingAgainstAllPairs();
+  TestT1LeadingOptions();
+  TestRefcChannelPlots();
+  TestAcChannelPlots();
+  TestMrpcScLeading();
+  TestMrpcScT1Overlay();
+  TestMrpcScLeadingFrames();
+  TestMrpcScCanvases();
+  TestChannelSummarySegments();
+  TestT1ClusterSelection();
+  TestT1ClusterMapping();
+  TestT1ClusterFrames();
+  TestT1ClusterSettings();
+  TestScMrpcClusterSelection();
+  TestScMrpcClusterWindows();
+  TestScMrpcClusterFrames();
+  TestT1TightSelection();
+  TestT1TightPairMean();
+  TestT1TightMappingAndReset();
+  TestMergedScClusterSelection();
+  TestMatrixBoundaryResetAndOutput();
+  TestT1TightFrames();
   std::system(("rm -rf " + gDir).c_str());
   if (gFailures) {
     std::cerr << gFailures << " check(s) failed\n";

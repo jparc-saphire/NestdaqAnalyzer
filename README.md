@@ -23,10 +23,10 @@ in a browser (THttpServer / JSROOT), together with warnings:
 | Summary | status per check (DAQ, channels, detectors, trigger, analyzer), list of warnings, time frames seen by the analyzer |
 | DAQ | time frame flags, words per module and type, heartbeat delimiter flags, missing or repeated heartbeat frames, data rate per module |
 | Channels/&lt;module&gt; | hit pattern, rate, ToT and time within the heartbeat frame for every channel; hot channels and channels that went silent. For the HR-TDC firmware without ToT (leading words with a ToT field of 0, separate trailing words) the ToT is the time from a leading word to the next trailing word of the channel, when the two are within 500 ns (also across the end of a heartbeat frame or of a time frame, if the frame numbers are consecutive); `pair_dt` shows the signed trailing - leading difference (a trailing word before its leading word gives a negative value) and `edge_kinds` counts the pairs and the words without a partner |
-| E88/&lt;detector&gt; | (E88 only) one folder per plane, named as in the detector definition: SC1, SC2, MRPC, AC/SUM, AC/SUM_QTC, AC/AC1_CH, AC/AC2_CH, REFC/layer0, REFC/layer1, TRIG. Hit pattern (segment x side, down in the lower row), and for each side (`_up` and `_down` for two-ended planes, side 0 = up and 1 = down in the channel map) the hits before any coincidence, the ToT and the time relative to the nearest SC mean time, binned by segment and labelled with the channel names of the channel map; two-ended coincidences and t(up) - t(down) |
+| E88/&lt;detector&gt; | (E88 only) one folder per plane, named as in the detector definition: SC1, SC2, MRPC, AC/SUM, AC/SUM_QTC, AC/AC1_CH, AC/AC2_CH, REFC/layer0, REFC/layer1, TRIG. Hit pattern (segment x side, down in the lower row), and for each side (`_up` and `_down` for two-ended planes, side 0 = up and 1 = down in the channel map) the hits before any coincidence, the ToT and the time relative to the nearest accepted SC pair mean time, binned by segment and labelled with the channel names of the channel map; two-ended coincidences and t(up) - t(down) |
 | E88/Trigger | (E88 only) T1 and B2TT record counts and rates, event id steps (B2TT record time - T1 and T1 - SC mean time are in DAQ/analysis) |
-| DAQ/analysis | (E88 only) whether the noise lets the selections work: SC and MRPC pairs per time frame, the fraction of time frames that an SC and MRPC coincidence keeps (by window and over time), the rates of SC-OR, MRPC-OR and T1, the fraction of time frames with a T1, and the excess of the MRPC - SC pair time difference in a signal window over its sidebands (per second and as a running significance); also the distributions themselves: the mean time of an MRPC up/down pair minus that of an SC up/down pair (`mrpc_minus_sc_pair`, range `window.SC_MRPC`, default -200 to 200 ns), the time frames with an SC pair and an MRPC pair and with a coincidence inside `e88sw_mrpc` (`counts`, the selection of the SC and MRPC coincidence filter), T1 - SC mean time (`t1_minus_sc_meantime`) and B2TT record time - T1 (`b2tt_minus_t1`, range `b2tt_search`), and, to check the acceptance pattern of the matrix trigger, the SC counter against the MRPC strip for the pairs in the signal window (`sc_mrpc_correlation`), in the sidebands scaled to it (`sc_mrpc_correlation_sideband`) and their difference (`sc_mrpc_correlation_excess`, and without the MRPC strips whose count is more than `analysis_noisy_factor` (default 3) times the median over the strips: `sc_mrpc_correlation_quiet`, `sc_mrpc_correlation_excess_quiet`, the left-out strips are in the title; the SC axis runs over SC1 then SC2, the MRPC axis is plate * 8 + strip) |
-| E88/SC pair TF | (E88 only) time frames with an SC up/down pair (the selection of the SC coincidence filter) and their fraction per second |
+| DAQ/analysis | (E88 only) diagnostics conditional on the shared SC selection described below: accepted SC pairs and MRPC pairs per time frame, the fraction of time frames that an SC and MRPC coincidence keeps (by window and over time), the rates of SC-OR, MRPC-OR and T1, the fraction of time frames with a T1, and the excess of the MRPC - SC pair time difference in a signal window over its sidebands (per second and as a running significance); also the distributions themselves: the mean time of an MRPC up/down pair minus that of an SC up/down pair (`mrpc_minus_sc_pair`, range `window.SC_MRPC`, default -200 to 200 ns), the time frames with an SC pair and an MRPC pair and with a coincidence inside `e88sw_mrpc` (`counts`, the selection of the SC and MRPC coincidence filter), T1 - SC mean time (`t1_minus_sc_meantime`) and B2TT record time - T1 (`b2tt_minus_t1`, range `b2tt_search`), and, to check the acceptance pattern of the matrix trigger, the SC counter against the MRPC strip for the pairs in the signal window (`sc_mrpc_correlation`), in the sidebands scaled to it (`sc_mrpc_correlation_sideband`) and their difference (`sc_mrpc_correlation_excess`, and without the MRPC strips whose count is more than `analysis_noisy_factor` (default 3) times the median over the strips: `sc_mrpc_correlation_quiet`, `sc_mrpc_correlation_excess_quiet`, the left-out strips are in the title; the SC axis runs over SC1 then SC2, the MRPC axis is plate * 8 + strip) |
+| E88/SC pair TF | (E88 only) time frames with at least one accepted SC pair and their fraction per second |
 | DAQ/B2TT | (E88 only) records of the B2TT receiver: record types, trigger type, event kind, flags, local sequence steps (lost records), spill id and resynchronisation count over time, trigger records per spill, interval between trigger records, frame of the record relative to the time frame, error records per second |
 
 The same monitor modules run on any input: a file written by the FileSink (`nda-replay`), or a FairMQ channel
@@ -160,6 +160,275 @@ type of its B2TT records itself).
 
 ### E88 monitor
 
+All analyses that use an SC reference share one chronological SC selection.
+SC and MRPC pairs retain their existing definitions: the two ends must belong to
+the same counter and differ by no more than `sc_pair_window` or
+`mrpc_pair_window`, respectively, normally 50 ns. The pair time is the mean of
+the two leading times. SC1 and SC2 are not paired with each other.
+
+SC candidates are inspected in absolute time order, with equal times ordered by
+SC module, layer and segment. A candidate is eligible when at least one MRPC pair
+satisfies `-10 <= MRPC pair mean time - SC pair mean time < 50` ns. It is accepted
+only when at least 30 ns have elapsed since the last accepted SC. A rejected
+candidate does not advance that last accepted time. SC1 and SC2 share this
+selection and dead time across all counters, rather than selecting independently
+for each T1 or histogram. T1 is not required for SC acceptance. The TOF window and
+30 ns dead time are fixed analysis cuts.
+
+Accepted SC pairs supply all SC-reference timing plots and ToT correlations,
+the ordinary and tight T1 matrices, the matrix without T1, the SC pair time-frame
+counts, and the SC-dependent distributions, fractions and sideband diagnostics in
+`DAQ/analysis`. Each of these analyses then applies its own documented conditions.
+Raw channel hits, channel ToT, raw two-ended pair counts and pair time differences,
+T1 counts, and timing plots using only T1 remain independent of this selection.
+The SC-reference results are conditional on the MRPC-assisted SC selection;
+they are not unbiased measurements of MRPC efficiency or accidental background.
+
+The selection joins consecutive complete frames with aligned SC and MRPC board
+coverage. An unresolved SC near the frame end can wait for the next frame to
+cover its positive 50 ns MRPC search range, so SC-dependent histograms may update
+later than raw counts. The last accepted SC time survives valid frame boundaries.
+Gaps, Reset and new runs clear this state. Pending candidates at a gap or end of
+run are evaluated with the available data. This selection does not change whether
+an individual histogram joins its hit and reference across time frames.
+
+For each mapped MRPC channel, the E88 module books four distributions below `Channels/<IP>`:
+
+| Folder | Quantity |
+|---|---|
+| `leading_minus_sc1_pair/chNN` | MRPC channel leading time minus SC1 pair mean time |
+| `leading_minus_sc2_pair/chNN` | MRPC channel leading time minus SC2 pair mean time |
+| `tot_vs_leading_minus_sc1_pair/chNN` | MRPC ToT versus the SC1 time difference |
+| `tot_vs_leading_minus_sc2_pair/chNN` | MRPC ToT versus the SC2 time difference |
+
+The `leading_minus_sc1_pair` and `leading_minus_sc2_pair` folders also contain overview canvases named
+`MRPC0_U`, `MRPC0_D`, `MRPC1_U`, `MRPC1_D`, `MRPC2_U` and `MRPC2_D`, for the groups mapped to that IP.
+Each canvas has four columns and two rows, with strip 0 through 7 from left to right across the top row,
+then the bottom row. The E88 MRPC plane is module 0, layer 0: segments 0 through 7 belong to MRPC0,
+8 through 15 to MRPC1 and 16 through 23 to MRPC2; side 0 is U and side 1 is D. An unmapped strip at that
+IP leaves an empty pad. With the current mapping, MRPC0 and MRPC1 are below 192.168.10.30 and MRPC2 is
+below 192.168.10.31. The canvases reference the individual histograms, update with the monitor, support
+both global and browser local resets, and are saved alongside the histograms in the ROOT file.
+
+For MRPC channels, these two folders also contain `chNN_t1` and `chNN_overlay`.
+The overlay canvas draws `chNN`, using all accepted SC references, in black and
+the T1-selected subset in red. The six MRPC overview canvases draw the same red overlay
+on each channel pad. A combination is selected only when the same T1 satisfies
+both `matrix_t1_sc` for `T1 - SC pair mean time` and `matrix_t1_mrpc` for
+`T1 - MRPC channel leading time`. Each window defaults to `t1_search` when not
+specified. Lower limits are included and upper limits are excluded. Selection
+uses the individual MRPC hit, without requiring its opposite-side hit or valid
+ToT. The SC reference must already have passed the shared MRPC-pair eligibility
+condition, which can be satisfied by another MRPC pair. Multiple qualifying
+triggers do not duplicate a combination.
+All three times must be available in the current input time frame; this overlay
+does not join triggers across time frames. Both the black distributions and the
+ToT correlations use the same accepted SC references.
+
+The same MRPC overview layout is available in `t1_minus_leading` and
+`tot_vs_leading_minus_sc1_pair` / `tot_vs_leading_minus_sc2_pair`. Correlation pads
+use a color map. The `t1_minus_leading` folder also contains SC summaries by side.
+For non-MRPC planes with more than eight segments, summaries are split into blocks
+of eight, named for example `SC1_U_seg00_07`. Pad positions follow segment number,
+including blank positions for channels absent from that IP.
+
+Every mapped detector channel also has a one dimensional reconstructed ToT histogram
+at `Channels/<IP>/tot_channels/chNN`, with 240 bins from -10 to 50 ns (0.25 ns per bin). A valid
+positive width is filled once per pulse, independently of T1 or SC coincidences;
+widths of 50 ns or more enter overflow. This folder contains the same detector and
+side summaries, including MRPC0 through MRPC2, SC, AC, REFC and trigger planes.
+Individual histograms are listed in channel number order. All summaries share their
+individual histogram objects and support live updates, saving and resets.
+
+Reconstructed widths are used by the new `Channels/<IP>/tot_channels/chNN`,
+`tot_vs_t1_minus_leading/chNN` and `tot_vs_leading_minus_scX_pair/chNN` plots.
+The existing `E88/<detector>/tot_up`, `tot_down` and single-sided `tot` plots
+continue to use the positive encoded `hit.tot` field converted to ns.
+The generic `Channels/<IP>/tot` plot also retains its original main behavior,
+including its existing fallback for HR-TDC words with zero encoded ToT.
+
+Mapped REFC channels have the same per-channel T1 and SC-reference timing plots and
+ToT correlations as MRPC channels. The current map places twelve REFC channels on
+192.168.10.35. Summary canvases in `t1_minus_leading`, both `leading_minus_scX_pair`
+and both `tot_vs_leading_minus_scX_pair` folders use `REFC_layer0_U`, `REFC_layer0_D`,
+`REFC_layer1_U` and `REFC_layer1_D`, with segments zero through two in the first three
+pads. The existing `tot_channels` spectra and summaries retain their current binning.
+REFC T1 ranges share `--t1-mrpc-range` and `--t1-bin-ns`; SC-reference ranges share
+`window.SC_MRPC`. REFC does not contribute to MRPC pair or SC-MRPC coincidence counters.
+All in-window REFC hit and accepted SC-pair combinations are counted without a REFC opposite-side
+coincidence requirement. ToT correlations require a positive reconstructed width.
+
+AC SUM, SUM QTC, AC1 and AC2 channels use the same per-channel timing and correlation
+folders. The current map puts all 48 AC channels on 192.168.10.34. Summary groups are
+`AC_SUM_seg00_07`, `AC_SUM_seg08_15`, `AC_SUM_QTC_seg00_07`, `AC_SUM_QTC_seg08_15`,
+`AC_AC1_CH` and `AC_AC2_CH`. Pads follow segment order, including channels whose
+hardware numbers wrap at the end of a group. AC T1 ranges share `--t1-mrpc-range`
+and `--t1-bin-ns`. AC SC-reference ranges use the existing detector time-window
+settings: `window.AC` with per-plane overrides such as `window.AC_SUM_QTC`.
+The current parameters specify -100 to 100 ns for AC and -100 to 300 ns for SUM QTC.
+Every in-window AC hit and accepted SC-pair combination is filled. Throttling vetoes suppress
+reconstructed `tot_channels` entries and ToT correlations while keeping leading-time entries.
+AC hits do not count as MRPC coincidences. The new `tot_channels` spectra use
+-10 to 50 ns in 0.25 ns bins.
+
+SC1 is detector SC, module 0, layer 0; SC2 is detector SC, module 1, layer 0.
+Each pair that passes the shared chronological SC selection is a separate
+reference. Every MRPC leading hit is combined with all accepted references of
+the selected SC detector in the same input time frame whose difference is in the
+histogram range, including the lower bound and excluding the upper bound.
+The black distributions do not additionally require T1 or an opposite-side match
+for that individual MRPC hit. Entries count hit-reference combinations, which
+can still include accidental combinations after the common SC selection.
+These distributions do not join hits and references across input time frames;
+heartbeat offsets within a time frame are included.
+
+The time range and binning match `DAQ/analysis/mrpc_minus_sc_pair`: `window.SC_MRPC` in the settings file,
+default -200 to 200 ns with 400 bins. SC1 and SC2 references are kept separate, and channels are listed in
+ascending channel number order. The horizontal axis of the two dimensional distributions is the time
+difference; the vertical axis is that MRPC pulse's reconstructed ToT in ns, with 250 bins from -10 to 500 ns.
+Only positive ToT values enter these correlations; hits without ToT still enter the one dimensional plots.
+ToT values at or above 500 ns enter overflow. At the defaults the two new correlations together use about
+1.6 MB per MRPC channel for bin contents. The time differences are uncorrected and ToT is not converted to
+charge. These plots allow inspection of timing dependence on ToT without applying a time walk correction.
+
+`DAQ/analysis/t1_sc_mrpc_cluster` is a separate matrix of two-ended SC and MRPC
+pairs associated with each T1. Its overview is `t1_sc_mrpc_cluster_canvas`.
+The X axis has 22 clusters shared by SC1 and SC2: segment IDs 0 and 1 from either
+detector share cluster 0, IDs 2 and 3 share cluster 1, through ID 42 alone in
+cluster 21. The cluster index is the integer part of `segment ID / 2`, with no
+SC1 or SC2 offset. The Y axis has 12 clusters, four each for MRPC0,
+MRPC1 and MRPC2, with adjacent strips paired in increasing order. A cluster is
+active when either constituent segment in either SC detector has an accepted
+SC pair, or either constituent MRPC strip has a valid two-ended pair. Pairing and time cuts are applied to each detector hit before
+grouping. SC1 and SC2 times are not averaged, and their ends are not paired across
+detectors. Hits from both detectors in the same cluster share the existing
+deduplication rule. The older `sc_mrpc_correlation` plots retain their separate
+SC1 and SC2 counter axes.
+
+The existing `sc_pair_window` and `mrpc_pair_window` define the two-ended pairs.
+Settings `matrix_t1_sc` and `matrix_t1_mrpc` each take two limits in ns for
+`T1 - pair mean time`, with the lower limit included and the upper limit excluded.
+Each defaults to `t1_search`, normally `0 400`. These are association windows,
+not a calibrated identification of which hardware input caused the trigger.
+For each accepted SC pair, the same MRPC pair must satisfy its T1 window and
+`-10 <= MRPC pair mean time - SC pair mean time < 50` ns with that SC pair.
+SC and MRPC clusters are therefore filled from qualifying pair combinations,
+not from all combinations of independently active clusters. There is no ToT cut,
+noisy-strip removal or acceptance mask on this matrix. Each qualifying cluster
+combination is counted once per T1, even when several hits or both constituent
+segments contribute. One T1 can fill several distinct cells, so the matrix
+integral need not equal the T1 count.
+
+The matrix reuses the existing two-ended pairs, which are formed within one time
+frame. Association of those pairs with T1 also spans consecutive time frames
+when the mapped detector and T1 boards have aligned complete heartbeat coverage.
+Only the required time-window tails are retained. Gaps prevent cross-frame
+association; pending triggers are finalized with the available pairs at a gap or
+end of run. Reset and a new run discard pending associations. SC acceptance is
+shared with the other SC-reference analyses and is never restarted for each T1.
+
+`DAQ/analysis/t1_sc_mrpc_cluster_tight` and `t1_sc_mrpc_cluster_tight_canvas`
+provide a separate 22 by 12 matrix with the following fixed cuts in ns:
+
+- `220 <= T1 - SC pair mean time < 260`.
+- `-10 <= T1 - MRPC leading time < 700` for both ends of a matched MRPC pair.
+- `-10 <= MRPC pair mean time - SC pair mean time < 50`.
+
+The same T1 and the same accepted SC pair are used for all three conditions. Both MRPC
+leading edges must pass the T1 window individually. The MRPC to SC time difference
+uses the mean of the two MRPC leading times. The existing SC and
+MRPC two-ended coincidence definitions are retained, with no ToT requirement.
+Each cluster combination is counted once per T1. These fixed cuts are independent
+of `matrix_t1_sc` and `matrix_t1_mrpc`, which continue to control the original
+matrix. With the default 50 ns MRPC pair window, these cuts imply
+`145 < T1 - MRPC leading < 295` ns, so the wider MRPC-T1 cut is explicitly
+checked but does not reject additional pairs with the default pairing window.
+
+The tight matrix carries only the required SC and MRPC tails across consecutive
+complete aligned detector and trigger frames. All eligible detector times precede
+the T1, so each T1 is finalized when its frame is processed. Gaps, Reset and new
+runs clear the carry state. The underlying two-ended pairs are still formed
+within a time frame. The shared SC selection is applied before these tight cuts.
+
+`DAQ/analysis/sc_mrpc_cluster_100ns` and `sc_mrpc_cluster_100ns_canvas` use the same
+22 by 12 cluster axes without requiring T1. They reuse the accepted SC pairs and
+two-ended MRPC pairs and require `-50 <= t(MRPC pair) - t(SC pair) < 50` ns, a total width of
+100 ns. Each candidate pair is checked individually before any cluster grouping.
+The first valid combination opens a counting interval at its SC mean time.
+Accepted SC pairs in the next 100 ns share that interval, with its upper boundary
+excluded. This 100 ns cell-counting interval is separate from the shared 30 ns SC
+acceptance dead time.
+Each SC-MRPC cluster cell is filled once in the interval. Additional hits do not
+extend the interval; the next valid SC time at or after its end opens a new one.
+An SC pair without an MRPC match does not open an interval. The color scale counts
+these intervals for each cell, not all hit pairs and not T1 triggers.
+
+Detector pairs can be associated across consecutive complete time frames with
+aligned SC and MRPC board coverage. The trigger board is not required for this
+association. A pending SC tail waits until its positive 50 ns search range is
+covered, and the interval mask survives frame boundaries. Gaps prevent association
+across missing data; pending SC pairs are finalized with available MRPC pairs at
+a gap or end of run. Reset and new runs clear the interval and pending pairs.
+As with the T1 matrix, the underlying two-ended pairs are formed within each time
+frame. There is no acceptance mask, ToT cut or noisy-strip removal on this matrix.
+
+Use `--matrix2d-file FILE` to overlay the HUL acceptance boundary on all three
+cluster matrices and their canvases. The file is read once at startup and its
+path and SHA-256 are recorded with the other parameters. The overlay consists
+only of orange lines along exposed cell edges, including holes or disconnected
+regions. It does not filter hits or change histogram counts. Reset and a new
+run restore the boundary; no selection text, statistics or legend is added.
+
+The file uses 28 TOF blocks of 64 ordered `SCHnn 0|1` rows. TOF means MRPC and
+SCH means SC. These are HUL input channel labels, already representing clusters;
+they must not be divided by two again. SC clusters 0 through 21 map to SCH
+`1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,0,17,18,19,20,21,22`, and MRPC clusters
+0 through 11 map to TOF `1,2,3,4,5,6,7,8,9,10,11,12`. An enabled cell outside
+these mappings is an error. Without this option no boundary is drawn.
+
+For `tools/analyzer-dev.py run`, pass `--matrix2d-file FILE` after its `--`
+separator. The FairMQ monitor accepts the same option. Direct file replay can use:
+
+```bash
+build/bin/nda-replay --input <run file> --param <parameter index> \
+  --matrix2d-file <HUL matrix file> --http http:<port>
+```
+
+The E88 module also books `Channels/<IP>/t1_minus_leading/chNN` for every mapped SC, MRPC, REFC and AC channel.
+These are one dimensional distributions of T1 leading time minus the individual channel leading time in ns.
+Every combination in the configured range is counted once, including hits without ToT and hits without an
+opposite side coincidence. Positive values mean the detector hit arrived before T1. Counts are combinations,
+not events. The channel named `T1` in the channel map supplies the reference; a missing T1 mapping produces a warning.
+
+The matching two dimensional distributions are `Channels/<IP>/tot_vs_t1_minus_leading/chNN`.
+The horizontal axis is `T1 - leading time [ns]` in both distributions. The vertical axis of the two dimensional
+distribution is `ToT [ns]`, with 250 bins from -10 to 500 ns. It uses the same
+T1 and hit combinations but requires a positive ToT reconstructed from the edge pair. Hits without ToT remain
+in the one dimensional distribution only. ToT values at or above 500 ns go into overflow. There is no additional
+ToT window or opposite side coincidence cut. Both folders list channels in ascending channel number order.
+The time axes share the options below. At the defaults each two dimensional histogram uses about 4 MB for bin
+contents, scaling with the number of mapped SC, MRPC, REFC and AC channels and the number of time bins.
+
+Both `nda-replay` and `nda-online-monitor` accept:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--t1-sc-range MIN:MAX` | `-1000:1000` | SC time difference range in ns |
+| `--t1-mrpc-range MIN:MAX` | `-1000:1000` | MRPC time difference range in ns |
+| `--t1-bin-ns WIDTH` | `1` | Bin width in ns for both ranges |
+
+The lower bound is included and the upper bound is excluded. The bin width must divide both ranges into
+an integer number of bins, from 1 to 20000. Absolute range limits must be below one heartbeat frame,
+524288 ns. These are monitor options and do not change the shared parameter files or existing coincidence windows.
+The effective options are logged and saved in `e88_parameters` in the ROOT file and in the E88 JSON summary.
+
+Times include heartbeat frame offsets. Combinations can cross a time frame boundary when the T1 board and
+the detector board cover the same consecutive heartbeat range on both sides of that boundary. Only the final
+window of copied timestamps is retained. Sampling gaps, malformed inputs, missing or nonconsecutive heartbeat
+coverage, incomplete or timed out frames, run changes and global resets break that history. Combinations of
+available hits within the current time frame are still counted. Data dropped before reception cannot be recovered.
+Missing or mismatched board coverage therefore makes boundary counts incomplete. No buffer is retained after a run.
+
 ```bash
 build/bin/nda-replay --input run000123.dat --param <param dir>/index.txt --http http:<port>
 # while the cabling is not fixed (channel-map rows with '-' in fem_ip and ch)
@@ -209,9 +478,14 @@ of its own: `window.<folder>` with the folder below `E88/` written with `_` for 
 `analysis_noisy_factor` (default 3) sets which MRPC strips the `_quiet` correlations leave out. `analysis_signal` (default `-10 6`) and `analysis_sideband` (default `20 60`, used on both sides) are the windows [ns] of the MRPC - SC pair
 time difference for `DAQ/analysis`; the sidebands are scaled to the width of the signal window. `e88sw_mrpc` (default +-100 ns when absent) is the window of the
 coincidence in `DAQ/analysis/pass_fraction_vs_time`. The OR rates need channels named `SC-OR` and `MRPC-OR` in the channel map (T1 needs `T1`).
-`t1_window` and `e88sw_dead` are known keys that the monitor does not use.
-The channel named `T1` is the E88 trigger. Times are formed within one time frame, so coincidences that
-straddle two time frames are lost (T1 and B2TT records are matched across time frames).
+`t1_window` and `e88sw_dead` are known keys that the monitor does not use; the
+shared SC acceptance has a fixed 30 ns dead time. `e88sw_mrpc` controls the
+conditional coincidence diagnostics and does not change the fixed shared SC
+eligibility window of -10 to 50 ns. The channel named `T1` is the E88 trigger.
+Two-ended detector pairs are formed within one input time frame. Shared SC
+selection and the cluster matrices can associate pairs across consecutive complete
+aligned frames, while per-channel SC-reference histograms remain frame-local.
+T1 and B2TT records are matched across time frames.
 
 The files that were read are recorded with their SHA-256: printed at start-up (`E88 parameters file <kind>
 <path> sha256 <hex>`), written to the `--summary-json` output (`e88_parameters`) and stored as the TNamed

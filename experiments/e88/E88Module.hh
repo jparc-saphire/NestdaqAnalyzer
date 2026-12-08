@@ -1,22 +1,27 @@
 // E88 monitor: detector view through the channel map (SC, MRPC, AC), two-ended coincidences,
 // times relative to the SC mean time, the E88 trigger (T1) and the B2TT records of the receiver board.
-// The fraction of time frames with an SC up/down pair is the selection of the SC coincidence filter,
-// so it tells how much of the data that filter would keep. The B2TT records are also monitored on their
+// SC reference analyses share chronological acceptance using MRPC pairs and dead time
+// The B2TT records are also monitored on their
 // own (record types, flags, sequence, spills, resynchronisations) in the DAQ/B2TT folder.
 //
-// Times are computed within one time frame (frame number of each heartbeat frame relative to the
-// time frame id), so coincidences that straddle two time frames are not formed.
+// Detector coincidences are formed within one time frame
+// Per channel T1 leading distributions also join adjacent complete heartbeat ranges
 #pragma once
 
+#include <array>
+#include <bitset>
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <optional>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "e88/Params.hh"
+#include "e88/MatrixBoundary.hh"
 #include "monitor/Module.hh"
 
 class TH1D;
@@ -24,10 +29,22 @@ class TH2D;
 
 namespace nda::e88 {
 
+struct T1LeadingOptions {
+  double scMinNs = -1000;
+  double scMaxNs = 1000;
+  double mrpcMinNs = -1000;
+  double mrpcMaxNs = 1000;
+  double binNs = 1;
+  bool Validate(std::string& error) const;
+  std::string Text() const;
+};
+
 struct E88Config {
   DetectorDef detectors;
   ChannelMap channels;
   Settings settings;
+  ClusterMatrixMask matrixAcceptance;
+  T1LeadingOptions t1Leading;
   double tdcLsbNs = 1.0 / 1024;            // settings: tdc_lsb_ns (high-resolution TDC)
   int b2ttDataType = -1;                   // settings: b2tt_data_type (-1: no B2TT records)
   double scPairWindowNs = 50;              // settings: sc_pair_window
@@ -56,7 +73,7 @@ class E88Module : public monitor::Module {
     std::uint64_t skippedEventIds = 0;  // occurrences of a jump of more than one
     std::uint64_t spills = 0;
     std::uint64_t unmappedHits = 0;
-    std::uint64_t timeFramesWithScPair = 0;  // time frames with at least one SC up/down pair
+    std::uint64_t timeFramesWithScPair = 0;  // time frames with at least one accepted SC pair
     std::uint64_t b2ttRunMarker = 0;
     std::uint64_t b2ttMissing = 0;          // records missing from the local sequence (contiguous data only)
     std::uint64_t b2ttResyncChanges = 0;    // changes of the resynchronisation count
@@ -87,6 +104,21 @@ class E88Module : public monitor::Module {
   const TH2D* CorrExcess() const { return fCorrExcess; }
   const TH2D* CorrSignalQuiet() const { return fCorrSignalQuiet; }
   const TH2D* CorrExcessQuiet() const { return fCorrExcessQuiet; }
+  const TH2D* T1ClusterMatrix() const { return fT1ClusterMatrix; }
+  const TH2D* T1TightClusterMatrix() const { return fT1TightClusterMatrix; }
+  const TH2D* ScMrpcClusterMatrix() const { return fScMrpcClusterMatrix; }
+  const TH1D* T1Leading(std::uint32_t fem, int channel) const;
+  const TH2D* TotVsT1Leading(std::uint32_t fem, int channel) const;
+  // SC module zero selects SC1 and module one selects SC2
+  const TH1D* LeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const;
+  const TH1D* T1LeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const;
+  const TH2D* TotVsLeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const;
+  const TH1D* MrpcLeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const {
+    return LeadingMinusScPair(fem, channel, scModule);
+  }
+  const TH2D* TotVsMrpcLeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const {
+    return TotVsLeadingMinusScPair(fem, channel, scModule);
+  }
   // Histogram folder of a plane below E88/ (for example SC1, AC/SUM_QTC); see DisplayFolder in E88Module.cc.
   static std::string DisplayFolder(const Plane& plane);
   // Range [ns] of the time relative to the nearest SC mean time that the plane's histograms show (dt_sc_meantime).
@@ -120,7 +152,70 @@ class E88Module : public monitor::Module {
     bool matched = false;
   };
 
+  struct LeadingChannel {
+    std::size_t mapIndex = 0;
+    TH1D* hist = nullptr;
+    TH2D* totVsTime = nullptr;
+    std::vector<Hit> pendingHits;
+    std::vector<double> pendingT1;
+    std::vector<Hit> currentHits;
+    std::int64_t lastFrame = 0;
+    bool canCarry = false;
+  };
+  struct LeadingFrames {
+    std::int64_t first = 0;
+    std::int64_t last = 0;
+    bool seen = false;
+    bool valid = true;
+  };
+  struct DetectorScChannel {
+    std::size_t mapIndex = 0;
+    std::array<TH1D*, 2> time{};
+    std::array<TH1D*, 2> t1Time{};
+    std::array<TH2D*, 2> totVsTime{};
+  };
+  struct ClusterPair {
+    double time = 0;
+    int cluster = 0;
+  };
+  struct TightMrpcPair {
+    double early = 0;
+    double late = 0;
+    int cluster = 0;
+    double MeanTime() const { return 0.5 * (early + late); }
+  };
+  struct ScAnalysisFrame {
+    ::TimeFrame::Header header{};
+    bool contiguous = true;
+    bool aligned = false;
+    std::int64_t first = 0;
+    std::int64_t last = 0;
+    double start = 0;
+    std::vector<std::vector<std::vector<Hit>>> hits;
+    std::vector<double> sc, mrpc, t1;
+    std::vector<int> scCounters, mrpcCounters;
+    std::vector<TightMrpcPair> tightMrpc;
+    std::unordered_map<std::uint32_t, LeadingFrames> coverage;
+  };
+
   void CollectFrame(const format::TimeFrameView& tf, const monitor::FrameContext& ctx);
+  void QueueScAnalysis(ScAnalysisFrame frame);
+  void FinishScAnalysis(ScAnalysisFrame frame, const std::vector<double>& futureMrpc = {});
+  void AnalyseScFrame(const format::TimeFrameView& tf, const monitor::FrameContext& ctx,
+                      std::vector<TightMrpcPair>& tightMrpc);
+  void FillT1ClusterMatrix(const format::TimeFrameView& tf, const monitor::FrameContext& ctx);
+  void FinalizeT1ClusterMatrix(double before);
+  void ClearT1ClusterMatrix();
+  void FillT1TightClusterMatrix(const format::TimeFrameView& tf, const monitor::FrameContext& ctx,
+                                std::vector<TightMrpcPair>& currentMrpc);
+  void ClearT1TightClusterMatrix();
+  void DrawMatrixBoundary();
+  void FillScMrpcClusterMatrix(const format::TimeFrameView& tf, const monitor::FrameContext& ctx);
+  void FinalizeScMrpcClusterMatrix(double through);
+  void ClearScMrpcClusterMatrix();
+  void FillT1Leading(const format::TimeFrameView& tf, const monitor::FrameContext& ctx);
+  void ClearT1Leading();
+  void FillDetectorScLeading(const std::array<std::vector<double>, 2>& origins);
   void HandleRecord(const std::uint64_t* words, std::size_t n, std::uint32_t tfFrame, double runSeconds);
   void AddT1(double t);
   void AddRecord(double t);
@@ -129,6 +224,11 @@ class E88Module : public monitor::Module {
 
   E88Config fConfig;
   std::vector<PlaneState> fPlanes;
+  std::vector<TH1D*> fChannelTot;
+  std::vector<LeadingChannel> fLeadingChannels;
+  std::vector<DetectorScChannel> fDetectorScChannels;
+  std::unordered_map<std::uint32_t, LeadingFrames> fLeadingFrames;
+  std::vector<double> fLeadingT1;
   int fT1 = -1;  // index of the channel named "T1" in the channel map
   int fScOr = -1, fMrpcOr = -1;  // channels named "SC-OR" and "MRPC-OR" (HUL-Trigger OR signals), -1 when not mapped
   std::vector<std::uint64_t> fChannelHits;  // per mapped channel
@@ -140,8 +240,40 @@ class E88Module : public monitor::Module {
   // Counter of each pair of fOrigins and fMrpcPairs (same order): SC axis index (the segments of the SC planes one after the other)
   // and MRPC axis index (the segments of the MRPC planes one after the other).
   std::vector<int> fOriginCounters, fMrpcCounters;
+  std::vector<std::tuple<int, int, int>> fScCounterKeys;
+  std::vector<int> fScCounterModules;
+  std::vector<std::uint32_t> fScSelectionFems;
+  std::optional<ScAnalysisFrame> fPendingScAnalysis;
+  std::vector<double> fScSelectionMrpcTail;
+  std::optional<double> fLastAcceptedSc;
+  std::int64_t fScSelectionLastFrame = 0;
+  bool fScSelectionCanCarry = false;
+  std::uint64_t fScAnalysisFrames = 0;
   std::vector<int> fPlaneOffset;  // per plane: first index on its detector's axis
   int fNumScCounters = 0, fNumMrpcCounters = 0;
+  TH2D* fT1ClusterMatrix = nullptr;
+  monitor::HistRegistry* fRegistry = nullptr;
+  TH2D* fT1TightClusterMatrix = nullptr;
+  std::vector<ClusterPair> fTightScPairs;
+  std::vector<TightMrpcPair> fTightMrpcPairs;
+  std::int64_t fTightLastFrame = 0;
+  bool fTightCanCarry = false;
+  double fMatrixScWindow[2] = {0, 400};
+  double fMatrixMrpcWindow[2] = {0, 400};
+  std::vector<int> fMatrixScClusters, fMatrixMrpcClusters;
+  std::vector<std::uint32_t> fMatrixFems;
+  std::vector<ClusterPair> fMatrixScPairs, fMatrixMrpcPairs;
+  std::vector<double> fMatrixT1;
+  std::int64_t fMatrixLastFrame = 0;
+  bool fMatrixCanCarry = false;
+  TH2D* fScMrpcClusterMatrix = nullptr;
+  std::vector<std::uint32_t> fCoincidenceFems;
+  std::vector<ClusterPair> fCoincidenceScPairs, fCoincidenceMrpcPairs;
+  std::bitset<22 * 12> fCoincidenceSeen;
+  double fCoincidenceWindowEnd = 0;
+  std::int64_t fCoincidenceLastFrame = 0;
+  bool fCoincidenceWindowActive = false;
+  bool fCoincidenceCanCarry = false;
   std::vector<double> fT1Times;      // same reference
   std::vector<double> fRecordTimes;  // same reference
   std::deque<Pending> fPendingT1;

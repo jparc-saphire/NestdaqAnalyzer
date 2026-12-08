@@ -82,16 +82,32 @@ function subtract(obj, base) {
 
 proto.getOnlineItem = async function(item, itemname, option) {
   const obj = await origGet.call(this, item, itemname, option);
-  if (!state.baselines.size || !item || item._nda_instant || !isHist(obj))
-    return obj;
-  const base = state.baselines.get(this.itemFullName(item));
-  if (!base)
+  const canvas = item?._nda_canvas_same_folder && obj?._typename === 'TCanvas';
+  if (!state.baselines.size || !item || item._nda_instant || (!isHist(obj) && !canvas))
     return obj;
   if (await currentGeneration(this) !== state.generation) {
     clearBaselines('Browser reset cleared: the analyzer was reset or restarted');
     return obj;
   }
-  return subtract(obj, base) || obj;
+  const path = this.itemFullName(item);
+  if (canvas) {
+    const folder = path.slice(0, path.lastIndexOf('/') + 1);
+    const seen = new Set();
+    const visit = node => {
+      if (!node || seen.has(node)) return;
+      seen.add(node);
+      if (isHist(node)) {
+        const base = state.baselines.get(folder + node.fName);
+        if (base) subtract(node, base);
+      } else {
+        for (const child of node.fPrimitives?.arr || []) visit(child);
+      }
+    };
+    visit(obj);
+    return obj;
+  }
+  const base = state.baselines.get(path);
+  return base ? subtract(obj, base) || obj : obj;
 };
 
 async function resetHere(hp) {
