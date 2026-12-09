@@ -108,6 +108,8 @@ class E88Module : public monitor::Module {
   const TH2D* T1TightClusterMatrix() const { return fT1TightClusterMatrix; }
   const TH2D* ScMrpcClusterMatrix() const { return fScMrpcClusterMatrix; }
   const TH1D* T1Leading(std::uint32_t fem, int channel) const;
+  const TH1D* T1SelectedLeading(std::uint32_t fem, int channel) const;
+  const TH1D* T1SelectedTot(std::uint32_t fem, int channel) const;
   // SC module zero selects SC1 and module one selects SC2
   const TH1D* LeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const;
   const TH1D* T1LeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const;
@@ -124,6 +126,9 @@ class E88Module : public monitor::Module {
  private:
   struct Hit {
     double t = 0;
+    double tot = 0;
+    std::size_t id = 0;
+    std::size_t mapIndex = 0;
   };
   struct PlaneState {
     int sideCount = 1;
@@ -186,6 +191,7 @@ class E88Module : public monitor::Module {
     std::vector<std::vector<std::vector<Hit>>> hits;
     std::vector<double> sc, mrpc, t1;
     std::vector<int> scCounters, mrpcCounters;
+    std::vector<std::array<Hit, 2>> scHits;
     std::vector<TightMrpcPair> tightMrpc;
     std::unordered_map<std::uint32_t, LeadingFrames> coverage;
   };
@@ -207,7 +213,7 @@ class E88Module : public monitor::Module {
   void ClearScMrpcClusterMatrix();
   void FillT1Leading(const format::TimeFrameView& tf, const monitor::FrameContext& ctx);
   void ClearT1Leading();
-  void FillDetectorScLeading(const std::array<std::vector<double>, 2>& origins);
+  void FillDetectorScLeading(const std::array<std::vector<std::size_t>, 2>& origins);
   void HandleRecord(const std::uint64_t* words, std::size_t n, std::uint32_t tfFrame, double runSeconds);
   void AddT1(double t);
   void AddRecord(double t);
@@ -217,6 +223,7 @@ class E88Module : public monitor::Module {
   E88Config fConfig;
   std::vector<PlaneState> fPlanes;
   std::vector<TH1D*> fChannelTot;
+  std::vector<TH1D*> fSelectedLeading, fSelectedTot;
   std::vector<LeadingChannel> fLeadingChannels;
   std::vector<DetectorScChannel> fDetectorScChannels;
   std::unordered_map<std::uint32_t, LeadingFrames> fLeadingFrames;
@@ -232,6 +239,7 @@ class E88Module : public monitor::Module {
   // Counter of each pair of fOrigins and fMrpcPairs (same order): SC axis index (the segments of the SC planes one after the other)
   // and MRPC axis index (the segments of the MRPC planes one after the other).
   std::vector<int> fOriginCounters, fMrpcCounters;
+  std::vector<std::array<Hit, 2>> fOriginHits;
   std::vector<std::tuple<int, int, int>> fScCounterKeys;
   std::vector<int> fScCounterModules;
   std::vector<std::uint32_t> fScSelectionFems;

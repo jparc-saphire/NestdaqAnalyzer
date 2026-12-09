@@ -1063,6 +1063,8 @@ void TestMrpcScT1Overlay() {
   if (!selected || !selected2) return;
   CHECK_EQ(all->GetEntries(), 4.0);
   CHECK_EQ(selected->GetEntries(), 1.0);
+  CHECK_EQ(s.module->T1SelectedLeading(kFem, 4)->GetEntries(), 2.0);
+  CHECK_EQ(s.module->T1SelectedTot(kFem, 4)->GetEntries(), 0.0);
   CHECK_EQ(At(selected, 50), 1.0);
   CHECK_EQ(At(selected, 250), 0.0);
   CHECK_EQ(selected2->GetEntries(), 0.0);
@@ -1081,6 +1083,8 @@ void TestMrpcScT1Overlay() {
   s.FeedHits(3, {Hit(0, 990), Hit(1, 1010), Hit(4, 1020), Hit(5, 1020), Hit(6, 1100)});
   s.FeedHits(4, {Hit(0, 990), Hit(1, 1010), Hit(4, 1050), Hit(5, 1030)});
   CHECK_EQ(selected->GetEntries(), 1.0);
+  CHECK_EQ(s.module->T1SelectedLeading(kFem, 4)->GetEntries(), 2.0);
+  CHECK_EQ(s.module->T1SelectedTot(kFem, 4)->GetEntries(), 0.0);
   CHECK_EQ(all->GetEntries(), 7.0);
   auto checkCanvas = [&](double entries) {
     TMemFile file("tof_overlay.root", "RECREATE");
@@ -1115,6 +1119,170 @@ void TestMrpcScT1Overlay() {
   LeadingSetup defaults;
   defaults.FeedHits(1, {Hit(0, 990), Hit(1, 1010), Hit(4, 1050), Hit(5, 1030), Hit(6, 1300)});
   CHECK_EQ(defaults.module->T1LeadingMinusScPair(kFem, 4, 0)->GetEntries(), 1.0);
+}
+
+void TestSelectedLeadingAndTot() {
+  auto config = LeadingConfig();
+  config.settings.Set("window.SC_MRPC", {"0", "120"});
+  config.settings.Set("matrix_t1_sc", {"100", "180"});
+  config.settings.Set("matrix_t1_mrpc", {"50", "130"});
+  HierarchyServer server;
+  LeadingSetup s(config, 1, &server);
+  s.FeedHits(1, {Hit(0, 990, 10), Hit(1, 1010, 12), Hit(0, 1020, 18),
+                 Hit(2, 1030, 14), Hit(3, 1050, 16), Hit(4, 1050, 8), Hit(4, 1070, 9),
+                 Hit(4, 1090, 0), Hit(4, 1150, 10), Hit(5, 1030, 11),
+                 Hit(6, 1100), Hit(6, 1110), Hit(6, 1140)});
+  const auto* mrpcTime = s.module->T1SelectedLeading(kFem, 4);
+  const auto* mrpcTot = s.module->T1SelectedTot(kFem, 4);
+  CHECK(mrpcTime && mrpcTot);
+  if (!mrpcTime || !mrpcTot) return;
+  CHECK_EQ(mrpcTime->GetEntries(), 5.0);
+  for (double dt : {50., 60., 90., 70.}) CHECK_EQ(At(mrpcTime, dt), dt == 50 ? 2.0 : 1.0);
+  CHECK_EQ(mrpcTot->GetEntries(), 2.0);
+  CHECK_EQ(At(mrpcTot, 8), 1.0);
+  CHECK_EQ(At(mrpcTot, 9), 1.0);
+  CHECK_EQ(At(mrpcTot, 10), 0.0);
+  CHECK_EQ(s.module->T1LeadingMinusScPair(kFem, 4, 0)->GetEntries(), 6.0);
+  for (int ch : {0, 1}) {
+    CHECK_EQ(s.module->T1SelectedLeading(kFem, ch)->GetEntries(), 3.0);
+    CHECK_EQ(s.module->T1SelectedTot(kFem, ch)->GetEntries(), 1.0);
+  }
+  CHECK_EQ(At(s.module->T1SelectedTot(kFem, 0), 10), 1.0);
+  CHECK_EQ(At(s.module->T1SelectedTot(kFem, 0), 18), 0.0);
+  CHECK_EQ(At(s.module->T1SelectedLeading(kFem, 0), 80), 0.0);
+  CHECK_EQ(At(s.module->T1SelectedLeading(kFem, 0), 90), 0.0);
+  for (int ch : {2, 3}) {
+    CHECK_EQ(s.module->T1SelectedLeading(kFem, ch)->GetEntries(), 1.0);
+    CHECK_EQ(s.module->T1SelectedTot(kFem, ch)->GetEntries(), 1.0);
+  }
+  CHECK_EQ(At(s.module->T1SelectedLeading(kFem, 3), 90), 1.0);
+  CHECK(s.module->T1SelectedLeading(kFem, 8) == nullptr);
+  CHECK(s.module->T1SelectedTot(kFem, 8) == nullptr);
+  CHECK(s.module->T1SelectedLeading(kFem, 6) == nullptr);
+  CHECK(s.module->T1SelectedTot(kFem, 99) == nullptr);
+  auto check = [&](bool reset) {
+    TMemFile output("selected-channel-overlays.root", "RECREATE");
+    s.registry.Write(&output);
+    for (const std::string leaf : {"t1_minus_leading", "tot_channels"}) for (int ch : {0, 4}) {
+      const bool mrpc = ch == 4;
+      const auto* selected = leaf == "tot_channels" ? s.module->T1SelectedTot(kFem, ch) : s.module->T1SelectedLeading(kFem, ch);
+      const double expected = reset ? 0 : leaf == "tot_channels" ? (mrpc ? 2 : 1) : (mrpc ? 5 : 3);
+      const std::string histName = mrpc ? "ch04" : "ch00";
+      const std::string group = mrpc ? "MRPC0_U" : "SC1_U";
+      const std::string detector = mrpc ? "MRPC" : "SC";
+      const std::string folder = "Channels/192.0.2.16/" + leaf + "/";
+      auto* saved = output.Get<TH1D>((folder + histName + "_t1").c_str());
+      CHECK(saved);
+      if (saved) CHECK_EQ(saved->GetEntries(), expected);
+      for (const std::string path : {folder + histName + "_overlay", folder + group,
+                                     "DAQ/analysis/" + detector + "/" + leaf + "/" + group}) {
+        auto* canvas = output.Get<TCanvas>(path.c_str());
+        auto* live = dynamic_cast<TCanvas*>(server.GetSniffer()->FindTObjectInHierarchy(("/" + path).c_str()));
+        CHECK(canvas && live);
+        if (!canvas || !live) continue;
+        const bool individual = path == folder + histName + "_overlay";
+        auto* pad = individual ? static_cast<TVirtualPad*>(canvas) : canvas->GetPad(1);
+        auto* livePad = individual ? static_cast<TVirtualPad*>(live) : live->GetPad(1);
+        CHECK(pad && livePad);
+        if (!pad || !livePad) continue;
+        CHECK(livePad->GetPrimitive((histName + "_t1").c_str()) == selected);
+        for (auto* plotted : {pad, livePad}) {
+          auto* black = dynamic_cast<TH1D*>(plotted->GetPrimitive(histName.c_str()));
+          auto* overlay = dynamic_cast<TH1D*>(plotted->GetPrimitive((histName + "_t1").c_str()));
+          CHECK(black && overlay);
+          if (!black || !overlay) continue;
+          CHECK(!std::string(black->GetXaxis()->GetTitle()).empty());
+          CHECK(!std::string(black->GetYaxis()->GetTitle()).empty());
+          CHECK_EQ(std::string(overlay->GetXaxis()->GetTitle()), std::string(black->GetXaxis()->GetTitle()));
+          CHECK_EQ(std::string(overlay->GetYaxis()->GetTitle()), std::string(black->GetYaxis()->GetTitle()));
+        }
+        auto* red = dynamic_cast<TH1D*>(pad->GetPrimitive((histName + "_t1").c_str()));
+        CHECK(red);
+        CHECK(pad->GetPrimitive(histName.c_str()));
+        if (red) {
+          CHECK_EQ(red->GetEntries(), expected);
+          CHECK_EQ(red->GetLineColor(), kRed);
+          for (auto* link = pad->GetListOfPrimitives()->FirstLink(); link; link = link->Next())
+            if (link->GetObject() == red) CHECK(std::string(link->GetOption()).find("SAME") != std::string::npos);
+        }
+      }
+    }
+  };
+  check(false);
+  s.engine.Reset();
+  CHECK_EQ(mrpcTime->GetEntries(), 0.0);
+  CHECK_EQ(mrpcTot->GetEntries(), 0.0);
+  check(true);
+}
+
+void TestSelectedPhysicalMultiplicity() {
+  LeadingSetup s;
+  s.FeedHits(1, {Hit(0, 990, 0), Hit(0, 990, 10), Hit(1, 1010, 12),
+                 Hit(4, 1050, 0), Hit(4, 1050, 8), Hit(5, 1030, 10), Hit(6, 1100), Hit(6, 1100)});
+  CHECK_EQ(s.module->T1SelectedLeading(kFem, 4)->GetEntries(), 4.0);
+  CHECK_EQ(At(s.module->T1SelectedLeading(kFem, 4), 50), 4.0);
+  CHECK_EQ(s.module->T1SelectedTot(kFem, 4)->GetEntries(), 1.0);
+  CHECK_EQ(At(s.module->T1SelectedTot(kFem, 4), 8), 1.0);
+  CHECK_EQ(s.module->T1LeadingMinusScPair(kFem, 4, 0)->GetEntries(), 2.0);
+  CHECK_EQ(s.module->T1SelectedLeading(kFem, 0)->GetEntries(), 2.0);
+  CHECK_EQ(s.module->T1SelectedTot(kFem, 0)->GetEntries(), 0.0);
+  CHECK_EQ(s.module->T1SelectedLeading(kFem, 1)->GetEntries(), 2.0);
+  CHECK_EQ(s.module->T1SelectedTot(kFem, 1)->GetEntries(), 1.0);
+}
+
+void TestSelectedTofRange() {
+  auto config = LeadingConfig();
+  config.settings.Set("window.SC_MRPC", {"40", "60"});
+  config.settings.Set("matrix_t1_sc", {"100", "120"});
+  config.settings.Set("matrix_t1_mrpc", {"0", "200"});
+  config.detectors.planes[1].nSegments = 2;
+  config.channels.channels.push_back(e88::MappedChannel{kFem, 10, 1, 1, 0, "MRPC-anchor-U"});
+  config.channels.channels.push_back(e88::MappedChannel{kFem, 11, 1, 1, 1, "MRPC-anchor-D"});
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& c = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
+  }
+  LeadingSetup s(config);
+  unsigned frame = 1;
+  for (double time : {1040., 1060., 1039., 1059.})
+    s.FeedHits(frame++, {Hit(0, 990), Hit(1, 1010), Hit(10, 1030), Hit(11, 1030), Hit(4, time, 8), Hit(6, 1100)});
+  CHECK_EQ(s.module->T1Leading(kFem, 4)->GetEntries(), 4.0);
+  CHECK_EQ(s.module->T1SelectedLeading(kFem, 4)->GetEntries(), 2.0);
+  CHECK_EQ(s.module->T1SelectedTot(kFem, 4)->GetEntries(), 2.0);
+  CHECK_EQ(s.module->T1LeadingMinusScPair(kFem, 4, 0)->GetEntries(), 2.0);
+  CHECK_EQ(At(s.module->T1SelectedLeading(kFem, 4), 60), 1.0);
+  CHECK_EQ(At(s.module->T1SelectedLeading(kFem, 4), 41), 1.0);
+  config.t1Leading = {-10, 10, -10, 10, 1};
+  LeadingSetup narrow(config);
+  narrow.FeedHits(1, {Hit(0, 990), Hit(1, 1010), Hit(10, 1030), Hit(11, 1030), Hit(4, 1040, 80), Hit(6, 1100)});
+  CHECK_EQ(narrow.module->T1SelectedLeading(kFem, 4)->GetEntries(), 0.0);
+  const auto* tot = narrow.module->T1SelectedTot(kFem, 4);
+  CHECK_EQ(tot->GetEntries(), 1.0);
+  CHECK_EQ(tot->GetBinContent(tot->GetNbinsX() + 1), 1.0);
+}
+
+void TestSelectedDeferredFrame() {
+  const std::vector<std::uint64_t> old = {Hit(0, 990, 10), Hit(1, 1010, 12),
+      Hit(4, 1050, 8), Hit(5, 1030, 9), Hit(6, 1100), Hit(2, 524278, 0), Hit(3, 524278, 0)};
+  LeadingSetup deferred;
+  deferred.FeedHits(10, old);
+  CHECK_EQ(deferred.module->T1SelectedTot(kFem, 0)->GetEntries(), 0.0);
+  CHECK_EQ(deferred.module->T1SelectedLeading(kFem, 4)->GetEntries(), 0.0);
+  deferred.FeedHits(11, {Hit(0, 2990, 30), Hit(1, 3010, 32), Hit(4, 3050, 40), Hit(5, 3030, 41), Hit(6, 3100)});
+  CHECK_EQ(deferred.module->T1SelectedTot(kFem, 0)->GetEntries(), 2.0);
+  CHECK_EQ(At(deferred.module->T1SelectedTot(kFem, 0), 10), 1.0);
+  CHECK_EQ(At(deferred.module->T1SelectedTot(kFem, 0), 30), 1.0);
+  CHECK_EQ(deferred.module->T1SelectedTot(kFem, 4)->GetEntries(), 2.0);
+  CHECK_EQ(At(deferred.module->T1SelectedTot(kFem, 4), 8), 1.0);
+  CHECK_EQ(At(deferred.module->T1SelectedTot(kFem, 4), 40), 1.0);
+  CHECK_EQ(At(deferred.module->T1SelectedLeading(kFem, 4), 50), 2.0);
+  CHECK_EQ(deferred.module->T1SelectedLeading(kFem, 2)->GetEntries(), 0.0);
+  LeadingSetup final;
+  final.FeedHits(10, old);
+  final.engine.EndRun();
+  CHECK_EQ(final.module->T1SelectedTot(kFem, 0)->GetEntries(), 1.0);
+  CHECK_EQ(At(final.module->T1SelectedTot(kFem, 0), 10), 1.0);
+  CHECK_EQ(final.module->T1SelectedLeading(kFem, 4)->GetEntries(), 1.0);
 }
 
 void TestMrpcScLeadingFrames() {
@@ -1198,12 +1366,12 @@ void TestMrpcScCanvases() {
             CHECK_EQ(hist->GetEntries(), expected);
             CHECK_EQ(At(hist, leaf == "tot_channels" ? 20 : leaf == "t1_minus_leading" ? 100 - t : t), expected);
           }
-          if (sc) {
+          {
             auto* red = dynamic_cast<TH1D*>(pad->GetPrimitive((histName + "_t1").c_str()));
             CHECK(red != nullptr);
             if (red) {
               CHECK_EQ(red->GetEntries(), expected);
-              CHECK_EQ(At(red, t), expected);
+              CHECK_EQ(At(red, leaf == "tot_channels" ? 20 : leaf == "t1_minus_leading" ? 100 - t : t), expected);
               CHECK_EQ(red->GetLineColor(), kRed);
             }
           }
@@ -1241,7 +1409,7 @@ void TestMrpcScCanvases() {
           auto* source = server.GetSniffer()->FindTObjectInHierarchy((folder + histName).c_str());
           CHECK(source != nullptr);
           CHECK(pad->GetPrimitive(histName.c_str()) == source);
-          if (sc) {
+          {
             auto* red = server.GetSniffer()->FindTObjectInHierarchy((folder + histName + "_t1").c_str());
             CHECK(red != nullptr);
             CHECK(pad->GetPrimitive((histName + "_t1").c_str()) == red);
@@ -1469,7 +1637,9 @@ void TestScAnalysisCanvases() {
             CHECK_EQ(At(hist, value), entries);
           }
           CHECK(output.Get<TH1D>((sourceFolder + histName).c_str()) != nullptr);
-          CHECK(pad->GetPrimitive((histName + "_t1").c_str()) == nullptr);
+          auto* red = dynamic_cast<TH1D*>(pad->GetPrimitive((histName + "_t1").c_str()));
+          CHECK(red);
+          if (red) CHECK_EQ(red->GetEntries(), 0.0);
         }
       }
       const auto names = HierarchyNames(server.Request("/" + folder + "h.json"));
@@ -1507,7 +1677,8 @@ void TestRefcChannelPlots() {
     const auto& c = config.channels.channels[i];
     config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
   }
-  LeadingSetup s(config);
+  HierarchyServer server;
+  LeadingSetup s(config, 1, &server);
   s.Feed(1, {Frame(kFem, ::SubTimeFrame::TDC64H, 1,
                    {Hit(0, 990), Hit(1, 1010), Hit(0, 1090), Hit(1, 1110), Hit(4, 1030), Hit(5, 1030),
                     Hit(4, 1130), Hit(5, 1130), Hit(6, 1120)}),
@@ -1525,9 +1696,12 @@ void TestRefcChannelPlots() {
   auto check = [&](bool reset) {
     TMemFile file("refc_canvases.root", "RECREATE");
     s.registry.Write(&file);
+    int analysisCount = 0;
     for (const auto& leaf : {"t1_minus_leading", "leading_minus_sc1_pair", "leading_minus_sc2_pair",
                             "tot_channels"}) {
       const std::string prefix = "Channels/192.168.10.35/" + std::string(leaf) + "/";
+      const bool sc = std::string(leaf).find("leading_minus_sc") == 0;
+      const std::string analysis = "DAQ/analysis/REFC/" + (sc ? std::string("leading_minus_sc_pair/") : std::string{}) + leaf + "/";
       for (int layer = 0; layer < 2; ++layer) for (int side = 0; side < 2; ++side) {
         const std::string name = "REFC_layer" + std::to_string(layer) + (side ? "_D" : "_U");
         auto* canvas = file.Get<TCanvas>((prefix + name).c_str());
@@ -1542,8 +1716,32 @@ void TestRefcChannelPlots() {
           CHECK(file.Get<TH1>((prefix + histName).c_str()) != nullptr);
         }
         CHECK(canvas->GetPad(4)->GetListOfPrimitives()->GetSize() == 0);
+        auto* overview = file.Get<TCanvas>((analysis + name).c_str());
+        auto* live = dynamic_cast<TCanvas*>(server.GetSniffer()->FindTObjectInHierarchy(("/" + analysis + name).c_str()));
+        CHECK(overview && live);
+        if (!overview || !live) continue;
+        ++analysisCount;
+        for (int seg = 0; seg < 3; ++seg) {
+          const int ch = channels[layer][side][seg];
+          const std::string histName = "ch" + std::string(ch < 10 ? "0" : "") + std::to_string(ch);
+          auto* source = dynamic_cast<TH1D*>(server.GetSniffer()->FindTObjectInHierarchy(("/" + prefix + histName).c_str()));
+          auto* saved = dynamic_cast<TH1D*>(overview->GetPad(seg + 1)->GetPrimitive(histName.c_str()));
+          CHECK(source && saved);
+          CHECK(live->GetPad(seg + 1)->GetPrimitive(histName.c_str()) == source);
+          const bool tot = std::string(leaf) == "tot_channels";
+          const double expected = reset ? 0 : (std::string(leaf) == "leading_minus_sc1_pair" ? 2 : 1) * (ch == 1 && !tot ? 2 : 1);
+          for (const auto* hist : {source, saved}) if (hist) CHECK_EQ(hist->GetEntries(), expected);
+          CHECK(overview->GetPad(seg + 1)->GetPrimitive((histName + "_t1").c_str()) == nullptr);
+          CHECK(s.module->T1SelectedLeading(fem, ch) == nullptr);
+          CHECK(s.module->T1SelectedTot(fem, ch) == nullptr);
+        }
+        for (int slot = 4; slot <= 8; ++slot) {
+          CHECK_EQ(overview->GetPad(slot)->GetListOfPrimitives()->GetSize(), 0);
+          CHECK_EQ(live->GetPad(slot)->GetListOfPrimitives()->GetSize(), 0);
+        }
       }
     }
+    CHECK_EQ(analysisCount, 16);
     auto* tot = file.Get<TH1D>("Channels/192.168.10.35/tot_channels/ch01");
     CHECK(tot != nullptr);
     if (tot) CHECK_EQ(tot->GetEntries(), reset ? 0.0 : 1.0);
@@ -1714,14 +1912,10 @@ void TestT1ClusterMapping() {
   s.engine.Update();
   TMemFile output("t1-cluster.root", "RECREATE");
   s.registry.Write(&output);
-  CHECK(output.Get<TH2D>("DAQ/analysis/t1_sc_mrpc_cluster"));
-  auto* canvas = output.Get<TCanvas>("DAQ/analysis/t1_sc_mrpc_cluster_canvas");
-  CHECK(canvas);
-  if (canvas) {
-    auto* saved = dynamic_cast<TH2D*>(canvas->GetPrimitive("t1_sc_mrpc_cluster"));
-    CHECK(saved);
-    if (saved) CHECK_EQ(saved->GetEntries(), 48.0);
-  }
+  auto* saved = output.Get<TH2D>("DAQ/analysis/t1_sc_mrpc_cluster");
+  CHECK(saved);
+  if (saved) CHECK_EQ(saved->GetEntries(), 48.0);
+  CHECK(output.Get("DAQ/analysis/t1_sc_mrpc_cluster_canvas") == nullptr);
   s.engine.Reset();
   CHECK_EQ(h->GetEntries(), 0.0);
   s.FeedHits(3, hits);
@@ -1871,14 +2065,10 @@ void TestScMrpcClusterWindows() {
   s.engine.Update();
   TMemFile output("sc-mrpc-cluster.root", "RECREATE");
   s.registry.Write(&output);
-  CHECK(output.Get<TH2D>("DAQ/analysis/sc_mrpc_cluster_100ns"));
-  auto* canvas = output.Get<TCanvas>("DAQ/analysis/sc_mrpc_cluster_100ns_canvas");
-  CHECK(canvas);
-  if (canvas) {
-    auto* saved = dynamic_cast<TH2D*>(canvas->GetPrimitive("sc_mrpc_cluster_100ns"));
-    CHECK(saved);
-    if (saved) CHECK_EQ(saved->GetEntries(), 2.0);
-  }
+  auto* saved = output.Get<TH2D>("DAQ/analysis/sc_mrpc_cluster_100ns");
+  CHECK(saved);
+  if (saved) CHECK_EQ(saved->GetEntries(), 2.0);
+  CHECK(output.Get("DAQ/analysis/sc_mrpc_cluster_100ns_canvas") == nullptr);
   s.engine.Reset();
   CHECK_EQ(h->GetEntries(), 0.0);
   s.FeedHits(2, hits);
@@ -2061,14 +2251,10 @@ void TestT1TightMappingAndReset() {
   s.engine.Update();
   TMemFile output("tight-matrix.root", "RECREATE");
   s.registry.Write(&output);
-  CHECK(output.Get<TH2D>("DAQ/analysis/t1_sc_mrpc_cluster_tight"));
-  auto* canvas = output.Get<TCanvas>("DAQ/analysis/t1_sc_mrpc_cluster_tight_canvas");
-  CHECK(canvas);
-  if (canvas) {
-    auto* saved = dynamic_cast<TH2D*>(canvas->GetPrimitive("t1_sc_mrpc_cluster_tight"));
-    CHECK(saved);
-    if (saved) CHECK_EQ(saved->GetEntries(), 8.0);
-  }
+  auto* saved = output.Get<TH2D>("DAQ/analysis/t1_sc_mrpc_cluster_tight");
+  CHECK(saved);
+  if (saved) CHECK_EQ(saved->GetEntries(), 8.0);
+  CHECK(output.Get("DAQ/analysis/t1_sc_mrpc_cluster_tight_canvas") == nullptr);
   s.engine.Reset();
   CHECK_EQ(h->GetEntries(), 0.0);
   s.FeedHits(2, hits);
@@ -2193,9 +2379,7 @@ void TestMatrixBoundaryResetAndOutput() {
       auto* hist = output.Get<TH2D>(path.c_str());
       check(hist);
       if (hist) CHECK_EQ(hist->GetEntries(), 1.0);
-      auto* canvas = output.Get<TCanvas>((path + "_canvas").c_str());
-      CHECK(canvas);
-      if (canvas) check(dynamic_cast<TH2D*>(canvas->GetPrimitive(name)));
+      CHECK(output.Get((path + "_canvas").c_str()) == nullptr);
     }
     if (cycle == 0) s.engine.Reset();
     else s.engine.BeginRun({2});
@@ -2331,6 +2515,10 @@ int main() {
   TestAcChannelPlots();
   TestMrpcScLeading();
   TestMrpcScT1Overlay();
+  TestSelectedLeadingAndTot();
+  TestSelectedPhysicalMultiplicity();
+  TestSelectedTofRange();
+  TestSelectedDeferredFrame();
   TestMrpcScLeadingFrames();
   TestMrpcScCanvases();
   TestChannelSummaryHierarchyOrder();

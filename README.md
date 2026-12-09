@@ -240,6 +240,25 @@ side summaries, including MRPC0 through MRPC2, SC, AC, REFC and trigger planes.
 Individual histograms are listed in channel number order. All summaries share their
 individual histogram objects and support live updates, saving and resets.
 
+For SC and MRPC channels, `tot_channels` and `t1_minus_leading` show a red subset over the original
+black distribution in both the channel views and detector summaries. The selection uses the same
+accepted SC pair, individual MRPC hit and common T1 as the red SC-reference TOF overlays above:
+`matrix_t1_sc` applies to `T1 - SC pair mean time`, and `matrix_t1_mrpc` applies to
+`T1 - MRPC channel leading time`. The MRPC hit must also be inside the existing SC-reference TOF
+range (`window.SC_MRPC`, default `-200 <= MRPC hit time - SC pair mean time < 200` ns).
+The MRPC selection marks that individual hit; its own opposite-side hit is not required.
+The SC selection marks the exact two end hits that formed the participating accepted SC pair.
+All participating hits, the SC pair and T1 must be available in the same input time frame.
+
+| Red distribution | Counting rule |
+|---|---|
+| SC-reference TOF | Once per MRPC hit and accepted SC pair, even with several qualifying T1 records |
+| Reconstructed ToT | Once per selected physical hit per input time frame, with a positive reconstructed width |
+| T1 minus leading time | Once per physical hit and qualifying T1 record, even with several matching SC or MRPC associations |
+
+The existing T1 histogram range still applies. The original black distributions retain their existing
+selection and counts; the red ToT selection applies to SC and MRPC channels.
+
 MRPC overview canvases are also grouped below `DAQ/analysis/MRPC`; the existing `Channels/<IP>` views remain available:
 
 ```text
@@ -287,6 +306,22 @@ REFC T1 ranges share `--t1-mrpc-range` and `--t1-bin-ns`; SC-reference ranges sh
 All in-window REFC hit and accepted SC-pair combinations are counted without a REFC opposite-side
 coincidence requirement.
 
+The same summaries for both REFC layers are also grouped below `DAQ/analysis/REFC`:
+
+```text
+DAQ/analysis/REFC/
+|-- t1_minus_leading/
+|-- tot_channels/
+`-- leading_minus_sc_pair/
+    |-- leading_minus_sc1_pair/
+    `-- leading_minus_sc2_pair/
+```
+
+Each leaf contains the existing `REFC_layer0_U`, `REFC_layer0_D`, `REFC_layer1_U` and `REFC_layer1_D`
+summaries, sharing the channel histogram objects, binning, selection and counts. The `Channels/<IP>`
+views, live updates, ROOT-file saving and global and browser local Reset behavior remain available.
+REFC displays its existing distributions; the red association described above selects SC and MRPC hits.
+
 AC SUM, SUM QTC, AC1 and AC2 channels use the same per-channel timing folders. The current map puts all 48 AC channels on 192.168.10.34. Summary groups are
 `AC_SUM_seg00_07`, `AC_SUM_seg08_15`, `AC_SUM_QTC_seg00_07`, `AC_SUM_QTC_seg08_15`,
 `AC_AC1_CH` and `AC_AC2_CH`. Pads follow segment order, including channels whose
@@ -316,7 +351,7 @@ ascending channel number order. Hits without a valid ToT still enter these one d
 The time differences are uncorrected; no time walk correction is applied.
 
 `DAQ/analysis/t1_sc_mrpc_cluster` is a separate matrix of two-ended SC and MRPC
-pairs associated with each T1. Its overview is `t1_sc_mrpc_cluster_canvas`.
+pairs associated with each T1.
 The X axis has 22 clusters shared by SC1 and SC2: segment IDs 0 and 1 from either
 detector share cluster 0, IDs 2 and 3 share cluster 1, through ID 42 alone in
 cluster 21. The cluster index is the integer part of `segment ID / 2`, with no
@@ -351,8 +386,8 @@ association; pending triggers are finalized with the available pairs at a gap or
 end of run. Reset and a new run discard pending associations. SC acceptance is
 shared with the other SC-reference analyses and is never restarted for each T1.
 
-`DAQ/analysis/t1_sc_mrpc_cluster_tight` and `t1_sc_mrpc_cluster_tight_canvas`
-provide a separate 22 by 12 matrix with the following fixed cuts in ns:
+`DAQ/analysis/t1_sc_mrpc_cluster_tight` provides a separate 22 by 12 matrix
+with the following fixed cuts in ns:
 
 - `220 <= T1 - SC pair mean time < 260`.
 - `-10 <= T1 - MRPC leading time < 700` for both ends of a matched MRPC pair.
@@ -374,9 +409,9 @@ the T1, so each T1 is finalized when its frame is processed. Gaps, Reset and new
 runs clear the carry state. The underlying two-ended pairs are still formed
 within a time frame. The shared SC selection is applied before these tight cuts.
 
-`DAQ/analysis/sc_mrpc_cluster_100ns` and `sc_mrpc_cluster_100ns_canvas` use the same
-22 by 12 cluster axes without requiring T1. They reuse the accepted SC pairs and
-two-ended MRPC pairs and require `-50 <= t(MRPC pair) - t(SC pair) < 50` ns, a total width of
+`DAQ/analysis/sc_mrpc_cluster_100ns` uses the same 22 by 12 cluster axes without
+requiring T1. It reuses the accepted SC pairs and two-ended MRPC pairs and requires
+`-50 <= t(MRPC pair) - t(SC pair) < 50` ns, a total width of
 100 ns. Each candidate pair is checked individually before any cluster grouping.
 The first valid combination opens a counting interval at its SC mean time.
 Accepted SC pairs in the next 100 ns share that interval, with its upper boundary
@@ -397,7 +432,8 @@ As with the T1 matrix, the underlying two-ended pairs are formed within each tim
 frame. There is no acceptance mask, ToT cut or noisy-strip removal on this matrix.
 
 Use `--matrix2d-file FILE` to overlay the HUL acceptance boundary on all three
-cluster matrices and their canvases. The file is read once at startup and its
+cluster TH2 histograms. Boundary lines are attached to each histogram's ROOT function list.
+The file is read once at startup and its
 path and SHA-256 are recorded with the other parameters. The overlay consists
 only of orange lines along exposed cell edges, including holes or disconnected
 regions. It does not filter hits or change histogram counts. Reset and a new
@@ -439,7 +475,7 @@ an integer number of bins, from 1 to 20000. Absolute range limits must be below 
 524288 ns. These are monitor options and do not change the shared parameter files or existing coincidence windows.
 The effective options are logged and saved in `e88_parameters` in the ROOT file and in the E88 JSON summary.
 
-Times include heartbeat frame offsets. Combinations can cross a time frame boundary when the T1 board and
+For the black T1 distributions, times include heartbeat frame offsets. Combinations can cross a time frame boundary when the T1 board and
 the detector board cover the same consecutive heartbeat range on both sides of that boundary. Only the final
 window of copied timestamps is retained. Sampling gaps, malformed inputs, missing or nonconsecutive heartbeat
 coverage, incomplete or timed out frames, run changes and global resets break that history. Combinations of
