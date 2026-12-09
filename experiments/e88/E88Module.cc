@@ -139,6 +139,47 @@ void BookChannelCanvases(monitor::HistRegistry& registry, const E88Config& confi
   }
 }
 
+void BookRefcMrpcCanvases(monitor::HistRegistry& registry, const E88Config& config,
+                          int mrpcGroup, const ChannelHistograms& channels, const ChannelHistograms& overlays,
+                          bool analysis = false) {
+  TVirtualPad::TContext context;
+  const std::string leaf = "leading_minus_mrpc" + std::to_string(mrpcGroup) + "_pair";
+  std::map<std::uint32_t, std::array<TH1*, 4>> groups;
+  std::map<TH1*, TH1*> overlayByHistogram;
+  std::map<TH1*, std::string> sourceFolders;
+  for (const auto& [index, hist] : channels) {
+    const auto& channel = config.channels.channels[index];
+    const auto& plane = config.detectors.planes[channel.plane];
+    groups[analysis ? std::uint32_t{0} : channel.femId][2 * plane.layer + channel.side] = hist;
+    sourceFolders[hist] = "Channels/" + modules::FemLabel(channel.femId) + "/" + leaf;
+    for (const auto& [overlayIndex, overlay] : overlays)
+      if (index == overlayIndex) overlayByHistogram[hist] = overlay;
+  }
+  for (const auto& [fem, histograms] : groups) {
+    const std::string folder = analysis ? "DAQ/analysis/REFC/leading_minus_mrpc_pair/" + leaf :
+        "Channels/" + modules::FemLabel(fem) + "/" + leaf;
+    const std::string name = "REFC" + std::to_string(mrpcGroup);
+    auto* canvas = registry.BookCanvas(folder, name, name, !analysis);
+    canvas->Divide(2, 2);
+    std::vector<std::string> sources(4);
+    for (int slot = 0; slot < 4; ++slot) {
+      auto* hist = histograms[slot];
+      if (!hist) continue;
+      auto* pad = canvas->cd(slot + 1);
+      sources[slot] = sourceFolders.at(hist);
+      hist->SetStats(false);
+      pad->SetLeftMargin(0.16);
+      pad->SetBottomMargin(0.14);
+      hist->GetYaxis()->SetTitleOffset(2.0);
+      hist->GetYaxis()->CenterTitle();
+      hist->Draw("HIST");
+      const auto overlay = overlayByHistogram.find(hist);
+      if (overlay != overlayByHistogram.end()) overlay->second->Draw("HIST SAME");
+    }
+    if (analysis) registry.SetCanvasHistogramFolders(canvas, sources);
+  }
+}
+
 }  // namespace
 
 bool T1LeadingOptions::Validate(std::string& error) const {
@@ -244,6 +285,7 @@ E88Module::E88Module(E88Config config) : fConfig(std::move(config)) {
   }
   fMatrixScClusters.assign(fNumScCounters, -1);
   fMatrixMrpcClusters.assign(fNumMrpcCounters, -1);
+  fMrpcCounterGroups.assign(fNumMrpcCounters, -1);
   for (std::size_t i = 0; i < planes.size(); ++i) {
     const auto& p = planes[i];
     if (p.nSides != 2 || p.layer != 0) continue;
@@ -251,8 +293,10 @@ E88Module::E88Module(E88Config config) : fConfig(std::move(config)) {
       for (int seg = 0; seg < std::min(p.nSegments, 43); ++seg)
         fMatrixScClusters[fPlaneOffset[i] + seg] = seg / 2;
     } else if (p.detector == "MRPC" && p.module == 0) {
-      for (int seg = 0; seg < std::min(p.nSegments, 24); ++seg)
+      for (int seg = 0; seg < std::min(p.nSegments, 24); ++seg) {
         fMatrixMrpcClusters[fPlaneOffset[i] + seg] = seg / 2;
+        fMrpcCounterGroups[fPlaneOffset[i] + seg] = seg / 8;
+      }
     }
   }
   for (std::size_t i = 0; i < fConfig.channels.channels.size(); ++i) {
@@ -283,6 +327,10 @@ E88Module::E88Module(E88Config config) : fConfig(std::move(config)) {
   });
   for (const auto& state : fLeadingChannels) {
     const auto& channel = fConfig.channels.channels[state.mapIndex];
+    const auto& plane = planes[channel.plane];
+    if (plane.detector == "REFC" && plane.module == 0 && plane.nSides == 2 &&
+        plane.layer >= 0 && plane.layer < 2 && channel.segment >= 0 && channel.segment < 3)
+      fRefcMrpcChannels.push_back({state.mapIndex, channel.segment});
     if (planes[channel.plane].detector == "MRPC" || planes[channel.plane].detector == "REFC" ||
         planes[channel.plane].detector == "AC") {
       DetectorScChannel detector;
@@ -492,7 +540,7 @@ void E88Module::Book(monitor::HistRegistry& r) {
       state.time[sc] = r.Book1D(folder + "/" + path, name, name + " " + channel.name + " " + quantity + ";" +
                                quantity + " [ns];combinations", bins, lo, hi);
       state.time[sc]->SetStats(false);
-      if (plane.detector == "MRPC") {
+      if (plane.detector == "MRPC" || plane.detector == "REFC") {
         state.time[sc]->SetLineColor(kBlack);
         state.time[sc]->SetMinimum(0);
         state.t1Time[sc] = r.Book1D(folder + "/" + path, name + "_t1",
@@ -521,7 +569,26 @@ void E88Module::Book(monitor::HistRegistry& r) {
     const std::string leaf = "leading_minus_sc" + std::to_string(sc + 1) + "_pair";
     BookChannelCanvases(r, fConfig, leaf, times, overlays);
     BookChannelCanvases(r, fConfig, leaf, times, overlays, "MRPC");
-    BookChannelCanvases(r, fConfig, leaf, times, {}, "REFC");
+    BookChannelCanvases(r, fConfig, leaf, times, overlays, "REFC");
+  }
+
+  std::array<ChannelHistograms, 3> refcMrpcHistograms, refcMrpcOverlays;
+  for (auto& state : fRefcMrpcChannels) {
+    const auto& channel = fConfig.channels.channels[state.mapIndex];
+    const std::string name = ChannelName(channel.channel);
+    const std::string leaf = "leading_minus_mrpc" + std::to_string(state.group) + "_pair";
+    const std::string folder = "Channels/" + modules::FemLabel(channel.femId) + "/" + leaf;
+    const std::string quantity = "REFC leading time - MRPC" + std::to_string(state.group) + " pair mean time";
+    state.time = r.Book1D(folder, name, name + " " + channel.name + ";" + quantity + " [ns];combinations",
+                          fMrpcMinusSc->GetNbinsX(), fMrpcMinusSc->GetXaxis()->GetXmin(),
+                          fMrpcMinusSc->GetXaxis()->GetXmax());
+    state.t1Time = bookSelected(folder, state.time);
+    refcMrpcHistograms[state.group].emplace_back(state.mapIndex, state.time);
+    refcMrpcOverlays[state.group].emplace_back(state.mapIndex, state.t1Time);
+  }
+  for (int group = 0; group < 3; ++group) {
+    BookRefcMrpcCanvases(r, fConfig, group, refcMrpcHistograms[group], refcMrpcOverlays[group]);
+    BookRefcMrpcCanvases(r, fConfig, group, refcMrpcHistograms[group], refcMrpcOverlays[group], true);
   }
 
   // Selection of the SC coincidence filter: a time frame with an up/down pair in any SC segment.
@@ -929,6 +996,7 @@ void E88Module::AnalyseScFrame(const format::TimeFrameView& tf, const monitor::F
   FillT1TightClusterMatrix(tf, ctx, tightMrpc);
   FillScMrpcClusterMatrix(tf, ctx);
   FillDetectorScLeading(scOrigins);
+  FillRefcMrpcLeading();
 
   // MRPC pairs against SC pairs: the distribution of the mean-time difference and the coincidences of the filter.
   fScMrpcTf->Fill(1);
@@ -1347,6 +1415,50 @@ const TH1D* E88Module::T1LeadingMinusScPair(std::uint32_t fem, int channel, int 
   return nullptr;
 }
 
+const TH1D* E88Module::LeadingMinusMrpcPair(std::uint32_t fem, int channel, int mrpcGroup) const {
+  for (const auto& state : fRefcMrpcChannels) {
+    const auto& mapped = fConfig.channels.channels[state.mapIndex];
+    if (state.group == mrpcGroup && mapped.femId == fem && mapped.channel == channel) return state.time;
+  }
+  return nullptr;
+}
+
+const TH1D* E88Module::T1LeadingMinusMrpcPair(std::uint32_t fem, int channel, int mrpcGroup) const {
+  for (const auto& state : fRefcMrpcChannels) {
+    const auto& mapped = fConfig.channels.channels[state.mapIndex];
+    if (state.group == mrpcGroup && mapped.femId == fem && mapped.channel == channel) return state.t1Time;
+  }
+  return nullptr;
+}
+
+void E88Module::FillRefcMrpcLeading() {
+  std::array<std::vector<std::size_t>, 3> origins;
+  std::vector<bool> hasT1(fMrpcPairs.size(), false);
+  for (std::size_t i = 0; i < fMrpcPairs.size(); ++i) {
+    const int group = fMrpcCounterGroups[fMrpcCounters[i]];
+    if (group < 0) continue;
+    origins[group].push_back(i);
+    const auto trigger = std::lower_bound(fT1Times.begin(), fT1Times.end(), fMrpcPairs[i] + fMatrixMrpcWindow[0]);
+    hasT1[i] = trigger != fT1Times.end() && *trigger < fMrpcPairs[i] + fMatrixMrpcWindow[1];
+  }
+  for (const auto& state : fRefcMrpcChannels) {
+    const auto& channel = fConfig.channels.channels[state.mapIndex];
+    const auto& plane = fPlanes[channel.plane];
+    const auto& hits = plane.hits[channel.segment * plane.sideCount + channel.side];
+    const auto& pairs = origins[state.group];
+    const double lo = state.time->GetXaxis()->GetXmin(), hi = state.time->GetXaxis()->GetXmax();
+    for (const auto& hit : hits) {
+      auto pair = std::upper_bound(pairs.begin(), pairs.end(), hit.t - hi,
+                                   [this](double t, std::size_t i) { return t < fMrpcPairs[i]; });
+      for (; pair != pairs.end() && fMrpcPairs[*pair] <= hit.t - lo; ++pair) {
+        const double dt = hit.t - fMrpcPairs[*pair];
+        state.time->Fill(dt);
+        if (hasT1[*pair]) state.t1Time->Fill(dt);
+      }
+    }
+  }
+}
+
 void E88Module::FillDetectorScLeading(const std::array<std::vector<std::size_t>, 2>& origins) {
   struct SelectedHit {
     Hit hit;
@@ -1358,6 +1470,11 @@ void E88Module::FillDetectorScLeading(const std::array<std::vector<std::size_t>,
     entry.hit = hit;
     entry.triggerRanges.emplace_back(first, last);
   };
+  std::vector<bool> scHasT1(fOrigins.size(), false);
+  for (std::size_t i = 0; i < fOrigins.size(); ++i) {
+    const auto trigger = std::lower_bound(fT1Times.begin(), fT1Times.end(), fOrigins[i] + fMatrixScWindow[0]);
+    scHasT1[i] = trigger != fT1Times.end() && *trigger < fOrigins[i] + fMatrixScWindow[1];
+  }
   for (auto& state : fDetectorScChannels) {
     const auto& channel = fConfig.channels.channels[state.mapIndex];
     const auto& plane = fPlanes[channel.plane];
@@ -1372,6 +1489,10 @@ void E88Module::FillDetectorScLeading(const std::array<std::vector<std::size_t>,
           const double dt = hit.t - origin;
           state.time[sc]->Fill(dt);
           if (!state.t1Time[sc]) continue;
+          if (fConfig.detectors.planes[channel.plane].detector == "REFC") {
+            if (scHasT1[*pair]) state.t1Time[sc]->Fill(dt);
+            continue;
+          }
           const double from = std::max(origin + fMatrixScWindow[0], hit.t + fMatrixMrpcWindow[0]);
           const double through = std::min(origin + fMatrixScWindow[1], hit.t + fMatrixMrpcWindow[1]);
           if (from >= through) continue;

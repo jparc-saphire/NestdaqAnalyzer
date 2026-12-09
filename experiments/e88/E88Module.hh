@@ -113,6 +113,8 @@ class E88Module : public monitor::Module {
   // SC module zero selects SC1 and module one selects SC2
   const TH1D* LeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const;
   const TH1D* T1LeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const;
+  const TH1D* LeadingMinusMrpcPair(std::uint32_t fem, int channel, int mrpcGroup) const;
+  const TH1D* T1LeadingMinusMrpcPair(std::uint32_t fem, int channel, int mrpcGroup) const;
   const TH1D* MrpcLeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const {
     return LeadingMinusScPair(fem, channel, scModule);
   }
@@ -171,6 +173,12 @@ class E88Module : public monitor::Module {
     std::array<TH1D*, 2> time{};
     std::array<TH1D*, 2> t1Time{};
   };
+  struct RefcMrpcChannel {
+    std::size_t mapIndex = 0;
+    int group = 0;
+    TH1D* time = nullptr;
+    TH1D* t1Time = nullptr;
+  };
   struct ClusterPair {
     double time = 0;
     int cluster = 0;
@@ -214,6 +222,7 @@ class E88Module : public monitor::Module {
   void FillT1Leading(const format::TimeFrameView& tf, const monitor::FrameContext& ctx);
   void ClearT1Leading();
   void FillDetectorScLeading(const std::array<std::vector<std::size_t>, 2>& origins);
+  void FillRefcMrpcLeading();
   void HandleRecord(const std::uint64_t* words, std::size_t n, std::uint32_t tfFrame, double runSeconds);
   void AddT1(double t);
   void AddRecord(double t);
@@ -226,6 +235,7 @@ class E88Module : public monitor::Module {
   std::vector<TH1D*> fSelectedLeading, fSelectedTot;
   std::vector<LeadingChannel> fLeadingChannels;
   std::vector<DetectorScChannel> fDetectorScChannels;
+  std::vector<RefcMrpcChannel> fRefcMrpcChannels;
   std::unordered_map<std::uint32_t, LeadingFrames> fLeadingFrames;
   std::vector<double> fLeadingT1;
   int fT1 = -1;  // index of the channel named "T1" in the channel map
@@ -242,6 +252,7 @@ class E88Module : public monitor::Module {
   std::vector<std::array<Hit, 2>> fOriginHits;
   std::vector<std::tuple<int, int, int>> fScCounterKeys;
   std::vector<int> fScCounterModules;
+  std::vector<int> fMrpcCounterGroups;
   std::vector<std::uint32_t> fScSelectionFems;
   std::optional<ScAnalysisFrame> fPendingScAnalysis;
   std::vector<double> fScSelectionMrpcTail;

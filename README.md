@@ -252,7 +252,7 @@ All participating hits, the SC pair and T1 must be available in the same input t
 
 | Red distribution | Counting rule |
 |---|---|
-| SC-reference TOF | Once per MRPC hit and accepted SC pair, even with several qualifying T1 records |
+| MRPC SC-reference TOF | Once per MRPC hit and accepted SC pair, even with several qualifying T1 records |
 | Reconstructed ToT | Once per selected physical hit per input time frame, with a positive reconstructed width |
 | T1 minus leading time | Once per physical hit and qualifying T1 record, even with several matching SC or MRPC associations |
 
@@ -306,21 +306,62 @@ REFC T1 ranges share `--t1-mrpc-range` and `--t1-bin-ns`; SC-reference ranges sh
 All in-window REFC hit and accepted SC-pair combinations are counted without a REFC opposite-side
 coincidence requirement.
 
+For REFC channels, `leading_minus_sc1_pair` and `leading_minus_sc2_pair` also contain `chNN_t1`
+and `chNN_overlay`. The overlay draws the original distribution in black and the T1-selected subset
+in red. A combination enters the red subset when at least one T1 in the same input time frame satisfies
+`matrix_t1_sc[0] <= T1 - SC pair mean time < matrix_t1_sc[1]` for its accepted SC pair.
+The window defaults to `t1_search` when `matrix_t1_sc` is not specified.
+The REFC hit uses the existing same-frame SC-reference TOF range, `window.SC_MRPC`.
+The `matrix_t1_mrpc` cut is not applied to the REFC hit, and REFC opposite-side coincidence or valid ToT
+is not required. Each REFC hit and accepted SC pair combination is counted once, regardless of how many
+T1 records satisfy the SC timing window. The existing SC and MRPC red selection conditions are unchanged.
+
+The REFC MRPC-reference folders are `Channels/<IP>/leading_minus_mrpc0_pair`,
+`Channels/<IP>/leading_minus_mrpc1_pair` and `Channels/<IP>/leading_minus_mrpc2_pair`.
+Each folder contains only REFC channels with the matching number: REFC0 with MRPC0,
+REFC1 with MRPC1 and REFC2 with MRPC2, for both REFC layers and sides.
+For standard REFC module 0, layers 0 and 1, the REFC number is the channel-map segment ID, 0 through 2.
+Histograms, counts and summaries include only these matching combinations.
+Each quantity is the REFC channel leading time minus the mean time of a matched MRPC strip pair.
+References come from MRPC module 0, layer 0: segments 0 through 7 are MRPC0, 8 through 15 are MRPC1,
+and 16 through 23 are MRPC2, so the MRPC number is the integer part of `strip segment ID / 8`.
+Pairing uses the existing `mrpc_pair_window` and uses each end hit at most once.
+Each matched strip pair supplies its own reference time. All REFC hit and MRPC pair combinations with matching numbers,
+within the histogram range and the same input time frame, enter the black distribution,
+independently of SC acceptance.
+
+A combination enters the red subset when at least one T1 in that input time frame satisfies
+`matrix_t1_mrpc[0] <= T1 - MRPC pair mean time < matrix_t1_mrpc[1]`.
+The window defaults to `t1_search` when `matrix_t1_mrpc` is not specified.
+Each REFC hit and MRPC pair combination is counted once, regardless of the number of qualifying T1 records.
+There is no T1 timing gate on the REFC hit and no REFC opposite-side or ToT requirement.
+These plots use the same `window.SC_MRPC` axis range and binning as the REFC SC-reference TOF plots.
+
 The same summaries for both REFC layers are also grouped below `DAQ/analysis/REFC`:
 
 ```text
 DAQ/analysis/REFC/
 |-- t1_minus_leading/
 |-- tot_channels/
-`-- leading_minus_sc_pair/
-    |-- leading_minus_sc1_pair/
-    `-- leading_minus_sc2_pair/
+|-- leading_minus_sc_pair/
+|   |-- leading_minus_sc1_pair/
+|   `-- leading_minus_sc2_pair/
+`-- leading_minus_mrpc_pair/
+    |-- leading_minus_mrpc0_pair/
+    |-- leading_minus_mrpc1_pair/
+    `-- leading_minus_mrpc2_pair/
 ```
 
-Each leaf contains the existing `REFC_layer0_U`, `REFC_layer0_D`, `REFC_layer1_U` and `REFC_layer1_D`
-summaries, sharing the channel histogram objects, binning, selection and counts. The `Channels/<IP>`
+The SC-reference, ToT and T1 timing leaves retain the `REFC_layer0_U`, `REFC_layer0_D`,
+`REFC_layer1_U` and `REFC_layer1_D` summaries for all mapped REFC channels, with eight pads per canvas
+and the three REFC segments in the first three pads.
+Each MRPC-reference leaf instead has one canvas named `REFC0`, `REFC1` or `REFC2`, matching its reference.
+Its two by two layout shows layer 0 U, layer 0 D, layer 1 U and layer 1 D in pads 1 through 4,
+respectively, using only the four channels of that REFC number.
+All summaries share the channel histogram objects, binning, selection and counts. The `Channels/<IP>`
 views, live updates, ROOT-file saving and global and browser local Reset behavior remain available.
-REFC displays its existing distributions; the red association described above selects SC and MRPC hits.
+The SC1, SC2, MRPC0, MRPC1 and MRPC2 reference leaves draw the same black and red overlays as their channel views.
+The REFC `tot_channels` and `t1_minus_leading` views retain their original black distributions.
 
 AC SUM, SUM QTC, AC1 and AC2 channels use the same per-channel timing folders. The current map puts all 48 AC channels on 192.168.10.34. Summary groups are
 `AC_SUM_seg00_07`, `AC_SUM_seg08_15`, `AC_SUM_QTC_seg00_07`, `AC_SUM_QTC_seg08_15`,
