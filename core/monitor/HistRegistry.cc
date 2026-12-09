@@ -2,11 +2,14 @@
 
 #include <TCanvas.h>
 #include <TDirectory.h>
+#include <TFolder.h>
 #include <TH1D.h>
 #include <TH2D.h>
 #include <THttpServer.h>
 #include <THttpCallArg.h>
 #include <TROOT.h>
+#include <TList.h>
+#include <TRootSniffer.h>
 
 #include <sstream>
 #include "monitor/ControlServer.hh"
@@ -78,7 +81,8 @@ TH2D* HistRegistry::Book2D(const std::string& folder, const std::string& name, c
   return h;
 }
 
-TCanvas* HistRegistry::BookCanvas(const std::string& folder, const std::string& name, const std::string& title) {
+TCanvas* HistRegistry::BookCanvas(const std::string& folder, const std::string& name, const std::string& title,
+                                  bool beforeHistograms) {
   TVirtualPad::TContext context;
   static unsigned serial = 0;
   const std::string internalName = "nda_canvas_" + std::to_string(++serial);
@@ -89,10 +93,39 @@ TCanvas* HistRegistry::BookCanvas(const std::string& folder, const std::string& 
   auto* result = canvas.get();
   if (fServer) {
     fServer->Register(("/" + folder).c_str(), result);
+    if (beforeHistograms) {
+      auto* parent = dynamic_cast<TFolder*>(fServer->GetSniffer()->FindTObjectInHierarchy(("/" + folder).c_str()));
+      auto* items = parent ? dynamic_cast<TList*>(parent->GetListOfFolders()) : nullptr;
+      if (items) {
+        TIter next(items);
+        while (auto* object = next()) {
+          if (!dynamic_cast<TH1*>(object)) continue;
+          items->Remove(result);
+          items->AddBefore(object, result);
+          break;
+        }
+      }
+    }
     fServer->SetItemField(("/" + folder + "/" + name).c_str(), "_nda_canvas_same_folder", "true");
   }
   fCanvases.push_back(CanvasEntry{folder, std::move(canvas)});
   return result;
+}
+
+void HistRegistry::SetCanvasHistogramFolders(TCanvas* canvas, const std::vector<std::string>& folders) {
+  if (!fServer) return;
+  for (const auto& entry : fCanvases) {
+    if (entry.canvas.get() != canvas) continue;
+    const std::string path = "/" + entry.folder + "/" + canvas->GetName();
+    std::ostringstream sources;
+    for (std::size_t i = 0; i < folders.size(); ++i) {
+      if (i) sources << '\n';
+      sources << folders[i];
+    }
+    fServer->SetItemField(path.c_str(), "_nda_canvas_folder", entry.folder.c_str());
+    fServer->SetItemField(path.c_str(), "_nda_canvas_histogram_folders", sources.str().c_str());
+    return;
+  }
 }
 
 void HistRegistry::InvalidateCanvases() { ++fCanvasGeneration; }

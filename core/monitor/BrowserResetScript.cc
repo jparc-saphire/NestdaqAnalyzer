@@ -80,9 +80,40 @@ function subtract(obj, base) {
   return obj;
 }
 
+function visitCanvasHistograms(hp, item, canvas, callback) {
+  const path = hp.itemFullName(item);
+  const folder = path.slice(0, path.lastIndexOf('/') + 1);
+  const seen = new Set();
+  const visit = (node, source) => {
+    if (!node || seen.has(node)) return;
+    seen.add(node);
+    if (isHist(node)) {
+      callback(node, source + node.fName);
+    } else {
+      for (const child of node.fPrimitives?.arr || []) visit(child, source);
+    }
+  };
+  const sources = item._nda_canvas_histogram_folders;
+  if (typeof sources !== 'string') {
+    visit(canvas, folder);
+    return;
+  }
+  const declared = (item._nda_canvas_folder || '').replace(/^\/+|\/+$/g, '');
+  const actual = folder.slice(0, -1);
+  if (!declared || (actual !== declared && !actual.endsWith('/' + declared))) return;
+  const prefix = actual.slice(0, actual.length - declared.length);
+  const folders = sources.split('\n');
+  for (const pad of canvas.fPrimitives?.arr || []) {
+    if (pad?._typename !== 'TPad' || !Number.isInteger(pad.fNumber) || pad.fNumber < 1) continue;
+    const source = folders[pad.fNumber - 1];
+    if (source) visit(pad, prefix + source.replace(/^\/+|\/+$/g, '') + '/');
+  }
+}
+
 proto.getOnlineItem = async function(item, itemname, option) {
   const obj = await origGet.call(this, item, itemname, option);
-  const canvas = item?._nda_canvas_same_folder && obj?._typename === 'TCanvas';
+  const canvas = (item?._nda_canvas_same_folder || typeof item?._nda_canvas_histogram_folders === 'string') &&
+                 obj?._typename === 'TCanvas';
   if (!state.baselines.size || !item || item._nda_instant || (!isHist(obj) && !canvas))
     return obj;
   if (await currentGeneration(this) !== state.generation) {
@@ -91,19 +122,10 @@ proto.getOnlineItem = async function(item, itemname, option) {
   }
   const path = this.itemFullName(item);
   if (canvas) {
-    const folder = path.slice(0, path.lastIndexOf('/') + 1);
-    const seen = new Set();
-    const visit = node => {
-      if (!node || seen.has(node)) return;
-      seen.add(node);
-      if (isHist(node)) {
-        const base = state.baselines.get(folder + node.fName);
-        if (base) subtract(node, base);
-      } else {
-        for (const child of node.fPrimitives?.arr || []) visit(child);
-      }
-    };
-    visit(obj);
+    visitCanvasHistograms(this, item, obj, (hist, key) => {
+      const base = state.baselines.get(key);
+      if (base) subtract(hist, base);
+    });
     return obj;
   }
   const base = state.baselines.get(path);
@@ -112,25 +134,33 @@ proto.getOnlineItem = async function(item, itemname, option) {
 
 async function resetHere(hp) {
   const generation = await currentGeneration(hp);
-  const items = [];
+  const items = [], canvases = [];
   hp.forEachItem(it => {
-    if (/^ROOT\.TH[123]/.test(it._kind || '') && !it._nda_instant)
-      items.push(it);
+    if (it._nda_instant) return;
+    if (/^ROOT\.TH[123]/.test(it._kind || '')) items.push(it);
+    else if (typeof it._nda_canvas_histogram_folders === 'string') canvases.push(it);
   });
   const baselines = new Map();
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const it = items[next++];
-      const obj = await origGet.call(hp, it, hp.itemFullName(it));
-      if (!isHist(obj))
-        continue;
-      const sums = {};
-      for (const k of SUMS) sums[k] = obj[k];
-      baselines.set(hp.itemFullName(it), { arr: Float64Array.from(obj.fArray), sumw2: obj.fSumw2 ? Array.from(obj.fSumw2) : null, sums });
-    }
+  const capture = (obj, key) => {
+    if (baselines.has(key)) return;
+    const sums = {};
+    for (const k of SUMS) sums[k] = obj[k];
+    baselines.set(key, { arr: Float64Array.from(obj.fArray), sumw2: obj.fSumw2 ? Array.from(obj.fSumw2) : null, sums });
   };
-  await Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]);
+  const collect = async list => {
+    let next = 0;
+    const worker = async () => {
+      while (next < list.length) {
+        const it = list[next++];
+        const obj = await origGet.call(hp, it, hp.itemFullName(it));
+        if (isHist(obj)) capture(obj, hp.itemFullName(it));
+        else if (obj?._typename === 'TCanvas') visitCanvasHistograms(hp, it, obj, capture);
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]);
+  };
+  await collect(items);
+  await collect(canvases);
   genCache = null;
   if (await currentGeneration(hp) !== generation)
     throw new Error('the analyzer was reset during the browser reset');

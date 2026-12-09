@@ -4,12 +4,16 @@
 #include <TMemFile.h>
 #include <TLine.h>
 #include <TList.h>
+#include <THttpCallArg.h>
+#include <TRootSniffer.h>
 
 #include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <memory>
 #include <random>
+#include <regex>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <unistd.h>
@@ -21,6 +25,7 @@
 #include "e88/Setup.hh"
 #include "modules/DaqHealthModule.hh"
 #include "monitor/Engine.hh"
+#include "monitor/ControlServer.hh"
 #include "monitor/HistRegistry.hh"
 
 #include <TH1D.h>
@@ -501,12 +506,39 @@ e88::E88Config LeadingConfig() {
   return config;
 }
 
+class HierarchyServer : public monitor::ControlServer {
+ public:
+  HierarchyServer() : ControlServer("basic_sniffer", false) {}
+  std::string Request(const std::string& path) {
+    auto arg = std::make_shared<THttpCallArg>();
+    arg->SetPathAndFileName(path.c_str());
+    auto* previous = GetSniffer()->SetCurrentCallArg(arg.get());
+    ProcessRequest(arg);
+    GetSniffer()->SetCurrentCallArg(previous);
+    CHECK(!arg->Is404());
+    return std::string(static_cast<const char*>(arg->GetContent()), arg->GetContentLength());
+  }
+};
+
+
+std::vector<std::string> HierarchyNames(const std::string& response) {
+  const auto children = response.find("\"_childs\"");
+  CHECK(children != std::string::npos);
+  if (children == std::string::npos) return {};
+  // Leaf hierarchy requests do not expand the contents of individual canvases
+  const std::regex namePattern(R"json("_name"\s*:\s*"([^"]*)")json");
+  std::vector<std::string> names;
+  for (std::sregex_iterator it(response.begin() + children, response.end(), namePattern), end; it != end; ++it)
+    names.push_back((*it)[1].str());
+  return names;
+}
+
 struct LeadingSetup {
   monitor::HistRegistry registry;
   monitor::Engine engine;
   e88::E88Module* module;
-  explicit LeadingSetup(e88::E88Config config = LeadingConfig(), unsigned sample = 1)
-      : engine(registry, monitor::Engine::Options{sample, {0x2b}}) {
+  explicit LeadingSetup(e88::E88Config config = LeadingConfig(), unsigned sample = 1, THttpServer* server = nullptr)
+      : registry(server), engine(registry, monitor::Engine::Options{sample, {0x2b}}) {
     auto m = std::make_unique<e88::E88Module>(std::move(config));
     module = m.get();
     engine.Add(std::move(m));
@@ -542,7 +574,6 @@ void TestAnalysisWithChannelPlots() {
   CHECK_EQ(s.module->CorrSignal()->GetBinContent(1, 1), 0.0);
   CHECK_EQ(s.module->CorrSignal()->GetBinContent(2, 1), 1.0);
   CHECK_EQ(s.module->LeadingMinusScPair(kFem, 4, 0)->GetEntries(), 1.0);
-  CHECK_EQ(s.module->TotVsLeadingMinusScPair(kFem, 4, 0)->GetEntries(), 1.0);
   TMemFile output("analysis-with-channels.root", "RECREATE");
   s.registry.Write(&output);
   for (const char* name : {"sc_or_vs_time", "mrpc_or_vs_time", "t1_minus_sc_meantime",
@@ -791,14 +822,19 @@ void TestRawLeadingTimingWithReconstructedTot() {
   CHECK_EQ(s.module->Pairs(0), std::uint64_t{1});
   CHECK_EQ(At(s.module->MrpcLeadingMinusScPair(kFem, 4, 0), 50), 1.0);
   CHECK_EQ(At(s.module->MrpcLeadingMinusScPair(kFem, 4, 0), 65), 1.0);
-  const auto* corr = s.module->TotVsMrpcLeadingMinusScPair(kFem, 4, 0);
-  CHECK_EQ(corr->GetEntries(), 1.0);
-  CHECK_EQ(At(corr, 50, 12), 1.0);
-  CHECK_EQ(At(s.module->TotVsT1Leading(kFem, 4), 140, 12), 1.0);
   CHECK_EQ(s.module->T1Leading(kFem, 4)->GetEntries(), 2.0);
+  CHECK_EQ(At(s.module->T1Leading(kFem, 4), 140), 1.0);
+  CHECK_EQ(At(s.module->T1Leading(kFem, 4), 125), 1.0);
   CHECK_EQ(s.module->GetCounts().t1, std::uint64_t{1});
   TMemFile file("reconstructed_edges.root", "RECREATE");
   s.registry.Write(&file);
+  auto* channelTot = file.Get<TH1D>("Channels/192.0.2.16/tot_channels/ch04");
+  CHECK(channelTot);
+  if (channelTot) {
+    CHECK_EQ(channelTot->GetEntries(), 1.0);
+    CHECK_EQ(At(channelTot, 12), 1.0);
+    CHECK_EQ(At(channelTot, 99), 0.0);
+  }
   auto check = [&](const char* path, double segment, double width, double entries = 1.0) {
     auto* h = file.Get<TH2D>(path);
     CHECK(h != nullptr);
@@ -831,25 +867,7 @@ void TestT1LeadingCombinations() {
   CHECK(sc != nullptr);
   CHECK_EQ(sc->GetEntries(), 6.0);
   for (double dt : {50., -10., -150., 150., 90., -50.}) CHECK_EQ(At(sc, dt), 1.0);
-  const auto* tot = s.module->TotVsT1Leading(kFem, 0);
-  CHECK(tot != nullptr);
-  CHECK_EQ(tot->GetEntries(), 4.0);
-  CHECK_EQ(At(tot, -50, 10), 1.0);
-  CHECK_EQ(At(tot, -150, 10), 1.0);
-  CHECK_EQ(At(tot, 90, 30), 1.0);
-  CHECK_EQ(At(tot, -10, 30), 1.0);
-  CHECK_EQ(At(tot, 50, 0), 0.0);
-  CHECK_EQ(At(tot, 150, 0), 0.0);
   CHECK_EQ(std::string(sc->GetXaxis()->GetTitle()), std::string("T1 - leading time [ns]"));
-  CHECK_EQ(std::string(tot->GetXaxis()->GetTitle()), std::string("T1 - leading time [ns]"));
-  CHECK_EQ(std::string(tot->GetYaxis()->GetTitle()), std::string("ToT [ns]"));
-  CHECK_EQ(tot->GetNbinsX(), sc->GetNbinsX());
-  CHECK_EQ(tot->GetNbinsY(), 250);
-  CHECK_EQ(s.module->TotVsT1Leading(kFem, 1)->GetEntries(), 0.0);
-  CHECK_EQ(s.module->TotVsT1Leading(kFem, 4)->GetEntries(), 0.0);
-  CHECK_EQ(s.module->TotVsT1Leading(kFem, 5)->GetEntries(), 1.0);
-  CHECK(s.module->TotVsT1Leading(kFem, 6) == nullptr);
-  CHECK_EQ(s.module->TotVsT1Leading(kFem, 8)->GetEntries(), 1.0);
   CHECK_EQ(s.module->T1Leading(kFem, 1)->GetEntries(), 0.0);
   CHECK_EQ(s.module->T1Leading(kFem, 4)->GetEntries(), 1.0);
   CHECK_EQ(At(s.module->T1Leading(kFem, 4), -100), 1.0);
@@ -860,48 +878,31 @@ void TestT1LeadingCombinations() {
   CHECK_EQ(s.module->Pairs(1), std::uint64_t{0});
   s.engine.Reset();
   CHECK_EQ(sc->GetEntries(), 0.0);
-  CHECK_EQ(tot->GetEntries(), 0.0);
   s.FeedHits(101, {Hit(6, 1000), Hit(0, 800), Hit(0, 1200)});
   CHECK_EQ(sc->GetEntries(), 1.0);
   CHECK_EQ(At(sc, -200), 1.0);
-  CHECK_EQ(tot->GetEntries(), 1.0);
-  CHECK_EQ(At(tot, -200, 20), 1.0);
   CHECK_EQ(sc->GetBinContent(sc->GetNbinsX() + 1), 0.0);
   TMemFile file("leading.root", "RECREATE");
   s.registry.Write(&file);
   auto* saved = file.Get<TH1D>("Channels/192.0.2.16/t1_minus_leading/ch00");
   CHECK(saved != nullptr);
   if (saved) CHECK_EQ(saved->GetEntries(), 1.0);
-  auto* savedTot = file.Get<TH2D>("Channels/192.0.2.16/tot_vs_t1_minus_leading/ch00");
-  CHECK(savedTot != nullptr);
-  if (savedTot) {
-    CHECK_EQ(savedTot->GetEntries(), 1.0);
-    CHECK_EQ(At(savedTot, -200, 20), 1.0);
-  }
 }
 
 void TestT1LeadingBoundaries() {
   LeadingSetup s;
   const auto* h = s.module->T1Leading(kFem, 0);
-  const auto* tot = s.module->TotVsT1Leading(kFem, 0);
   s.FeedHits(0xFFFFFF, {Hit(0, 524278, 5), Hit(6, 524283)});
   s.FeedHits(0, {Hit(0, 20, 5), Hit(6, 30)});
   CHECK_EQ(h->GetEntries(), 4.0);
   for (double dt : {5., 10., 40., -25.}) CHECK_EQ(At(h, dt), 1.0);
-  CHECK_EQ(tot->GetEntries(), 4.0);
-  CHECK_EQ(At(tot, 5, 5), 1.0);
-  CHECK_EQ(At(tot, 40, 5), 1.0);
-  CHECK_EQ(At(tot, 10, 5), 1.0);
-  CHECK_EQ(At(tot, -25, 5), 1.0);
   s.FeedHits(1, {});
   CHECK_EQ(h->GetEntries(), 4.0);
-  CHECK_EQ(tot->GetEntries(), 4.0);
   s.engine.Reset();
   s.FeedHits(10, {Hit(0, 524278, 5)});
   s.engine.Reset();
   s.FeedHits(11, {Hit(6, 20)});
   CHECK_EQ(h->GetEntries(), 0.0);
-  CHECK_EQ(tot->GetEntries(), 0.0);
   s.engine.BeginRun(monitor::RunInfo{2});
   auto multi = Frame(kFem, ::SubTimeFrame::TDC64H, 100, {});
   multi.frames.push_back(Frame(kFem, ::SubTimeFrame::TDC64H, 101, {Hit(0, 524278, 5)}).frames.front());
@@ -909,25 +910,21 @@ void TestT1LeadingBoundaries() {
   s.FeedHits(102, {Hit(6, 20)});
   CHECK_EQ(h->GetEntries(), 1.0);
   CHECK_EQ(At(h, 30), 1.0);
-  CHECK_EQ(At(tot, 30, 5), 1.0);
   s.engine.Reset();
   s.Feed(200, {Frame(kFem, ::SubTimeFrame::TDC64H, 200, {Hit(0, 524278, 5)})}, ::TimeFrame::TF_INCOMPLETE);
   s.FeedHits(201, {Hit(6, 20)});
   CHECK_EQ(h->GetEntries(), 0.0);
-  CHECK_EQ(tot->GetEntries(), 0.0);
   s.engine.Reset();
   s.FeedHits(300, {Hit(0, 524278, 5)});
   const std::uint64_t malformed = 0;
   CHECK(!s.engine.Process(reinterpret_cast<const std::uint8_t*>(&malformed), sizeof(malformed)));
   s.FeedHits(301, {Hit(6, 20)});
   CHECK_EQ(h->GetEntries(), 0.0);
-  CHECK_EQ(tot->GetEntries(), 0.0);
   LeadingSetup sampled(LeadingConfig(), 2);
   sampled.FeedHits(400, {Hit(0, 524278, 5)});
   sampled.FeedHits(401, {});
   sampled.FeedHits(402, {Hit(6, 20)});
   CHECK_EQ(sampled.module->T1Leading(kFem, 0)->GetEntries(), 0.0);
-  CHECK_EQ(sampled.module->TotVsT1Leading(kFem, 0)->GetEntries(), 0.0);
 }
 
 void TestT1LeadingBoardsAndPlanes() {
@@ -946,21 +943,18 @@ void TestT1LeadingBoardsAndPlanes() {
                Frame(kReceiver, ::SubTimeFrame::TDC64H, 11, {})});
   CHECK_EQ(At(s.module->T1Leading(kFem, 0), 30), 1.0);
   CHECK_EQ(At(s.module->T1Leading(kReceiver, 0), 40), 1.0);
-  CHECK_EQ(At(s.module->TotVsT1Leading(kFem, 0), 30, 5), 1.0);
-  CHECK_EQ(At(s.module->TotVsT1Leading(kReceiver, 0), 40, 5), 1.0);
   CHECK_EQ(s.module->T1Leading(kReceiver, 1)->GetEntries(), 0.0);
   s.engine.Reset();
   s.Feed(20, {Frame(kReceiver, ::SubTimeFrame::TDC64H, 20, {Hit(0, 524278, 5)})});
   s.Feed(21, {Frame(kFem, ::SubTimeFrame::TDC64H, 21, {Hit(6, 20)}),
                Frame(kReceiver, ::SubTimeFrame::TDC64H, 21, {})});
   CHECK_EQ(s.module->T1Leading(kReceiver, 0)->GetEntries(), 0.0);
-  CHECK_EQ(s.module->TotVsT1Leading(kReceiver, 0)->GetEntries(), 0.0);
 }
 
 void TestT1LeadingAgainstAllPairs() {
   LeadingSetup s;
   std::vector<double> triggers;
-  std::vector<std::pair<double, double>> hits;
+  std::vector<double> hits;
   std::mt19937 random(105);
   for (std::uint32_t frame = 0; frame < 12; ++frame) {
     std::vector<std::uint64_t> words;
@@ -968,7 +962,7 @@ void TestT1LeadingAgainstAllPairs() {
       const double t = (i % 2 ? 523300 : 0) + 30 + (i / 2) * 55 + random() % 10;
       const double tot = i % 3 == 0 ? 0 : (i % 3 == 1 ? 15 : 25);
       words.push_back(Hit(0, t, tot));
-      hits.emplace_back(frame * 524288.0 + t, tot);
+      hits.push_back(frame * 524288.0 + t);
       const double t1 = (i % 2 ? 523300 : 0) + random() % 900;
       words.push_back(Hit(6, t1));
       triggers.push_back(frame * 524288.0 + t1);
@@ -976,22 +970,14 @@ void TestT1LeadingAgainstAllPairs() {
     s.FeedHits(frame, words);
   }
   TH1D expected("expected", "", 2000, -1000, 1000);
-  TH2D expectedTot("expected_tot", "", 2000, -1000, 1000, 250, -10, 500);
-  for (double t1 : triggers) for (const auto& hit : hits) {
-    const double dt = t1 - hit.first;
-    if (dt >= -1000 && dt < 1000) {
-      expected.Fill(dt);
-      if (hit.second > 0) expectedTot.Fill(dt, hit.second);
-    }
+  for (double t1 : triggers) for (double hit : hits) {
+    const double dt = t1 - hit;
+    if (dt >= -1000 && dt < 1000) expected.Fill(dt);
   }
   const auto* actual = s.module->T1Leading(kFem, 0);
   CHECK_EQ(actual->GetEntries(), expected.GetEntries());
   for (int bin = 0; bin <= expected.GetNbinsX() + 1; ++bin)
     CHECK_EQ(actual->GetBinContent(bin), expected.GetBinContent(bin));
-  const auto* actualTot = s.module->TotVsT1Leading(kFem, 0);
-  CHECK_EQ(actualTot->GetEntries(), expectedTot.GetEntries());
-  for (int bin = 0; bin < expectedTot.GetNcells(); ++bin)
-    CHECK_EQ(actualTot->GetBinContent(bin), expectedTot.GetBinContent(bin));
 }
 
 void TestMrpcScLeading() {
@@ -1015,9 +1001,7 @@ void TestMrpcScLeading() {
                     {Hit(0, 1120), Hit(1, 1140), Hit(0, 1020), Hit(1, 1040), Hit(4, 1080, 40)})});
   const auto* sc1 = s.module->MrpcLeadingMinusScPair(kFem, 4, 0);
   const auto* sc2 = s.module->MrpcLeadingMinusScPair(kFem, 4, 1);
-  const auto* tot1 = s.module->TotVsMrpcLeadingMinusScPair(kFem, 4, 0);
-  const auto* tot2 = s.module->TotVsMrpcLeadingMinusScPair(kFem, 4, 1);
-  CHECK(sc1 && sc2 && tot1 && tot2);
+  CHECK(sc1 && sc2);
   CHECK_EQ(sc1->GetEntries(), 4.0);
   CHECK_EQ(At(sc1, 50), 2.0);
   CHECK_EQ(At(sc1, -50), 1.0);
@@ -1027,26 +1011,16 @@ void TestMrpcScLeading() {
   CHECK_EQ(At(sc2, 20), 2.0);
   CHECK_EQ(At(sc2, -80), 1.0);
   CHECK_EQ(At(sc2, 120), 1.0);
-  CHECK_EQ(tot1->GetEntries(), 3.0);
-  CHECK_EQ(At(tot1, 50, 10), 1.0);
-  CHECK_EQ(At(tot1, -50, 10), 1.0);
-  CHECK_EQ(At(tot1, 50, 30), 1.0);
-  CHECK_EQ(tot2->GetEntries(), 4.0);
-  CHECK_EQ(At(tot2, 120, 30), 1.0);
-  CHECK_EQ(At(tot2, -80, 10), 1.0);
   CHECK_EQ(s.module->MrpcLeadingMinusScPair(kReceiver, 4, 0)->GetEntries(), 2.0);
   CHECK_EQ(s.module->MrpcLeadingMinusScPair(kReceiver, 4, 1)->GetEntries(), 2.0);
-  CHECK_EQ(At(s.module->TotVsMrpcLeadingMinusScPair(kReceiver, 4, 0), 80, 40), 1.0);
   CHECK_EQ(s.module->MrpcLeadingMinusScPair(kFem, 5, 0)->GetEntries(), 4.0);
   CHECK(s.module->MrpcLeadingMinusScPair(kFem, 0, 0) == nullptr);
   CHECK(s.module->MrpcLeadingMinusScPair(kFem, 4, 2) == nullptr);
-  CHECK(s.module->TotVsMrpcLeadingMinusScPair(kFem, 4, -1) == nullptr);
   CHECK_EQ(s.module->Pairs(1), std::uint64_t{2});
   CHECK_EQ(s.module->GetCounts().t1, std::uint64_t{0});
   CHECK_EQ(sc1->GetXaxis()->GetXmin(), -100.0);
   CHECK_EQ(sc1->GetXaxis()->GetXmax(), 150.0);
-  CHECK_EQ(tot1->GetNbinsX(), sc1->GetNbinsX());
-  CHECK_EQ(std::string(tot2->GetXaxis()->GetTitle()), std::string("MRPC leading time - SC2 pair mean time [ns]"));
+  CHECK_EQ(std::string(sc2->GetXaxis()->GetTitle()), std::string("MRPC leading time - SC2 pair mean time [ns]"));
   TMemFile file("mrpc_sc.root", "RECREATE");
   s.registry.Write(&file);
   CHECK(file.Get<TH1D>("Channels/192.0.2.16/leading_minus_sc1_pair/ch04") != nullptr);
@@ -1057,14 +1031,12 @@ void TestMrpcScLeading() {
     CHECK_EQ(At(channelTot, 10), 1.0);
     CHECK_EQ(At(channelTot, 30), 1.0);
   }
-  auto* saved = file.Get<TH2D>("Channels/192.0.2.16/tot_vs_leading_minus_sc2_pair/ch04");
+  auto* saved = file.Get<TH1D>("Channels/192.0.2.16/leading_minus_sc2_pair/ch04");
   CHECK(saved != nullptr);
-  if (saved) CHECK_EQ(At(saved, 120, 30), 1.0);
+  if (saved) CHECK_EQ(At(saved, 120), 1.0);
   s.engine.Reset();
   CHECK_EQ(sc1->GetEntries(), 0.0);
   CHECK_EQ(sc2->GetEntries(), 0.0);
-  CHECK_EQ(tot1->GetEntries(), 0.0);
-  CHECK_EQ(tot2->GetEntries(), 0.0);
 }
 
 void TestMrpcScT1Overlay() {
@@ -1095,7 +1067,6 @@ void TestMrpcScT1Overlay() {
   CHECK_EQ(At(selected, 250), 0.0);
   CHECK_EQ(selected2->GetEntries(), 0.0);
   CHECK_EQ(At(selected2, 40), 0.0);
-  CHECK_EQ(s.module->TotVsLeadingMinusScPair(kFem, 4, 0)->GetEntries(), 0.0);
   CHECK_EQ(selected->GetLineColor(), kRed);
   CHECK_EQ(all->GetLineColor(), kBlack);
   CHECK_EQ(all->GetMinimum(), 0.0);
@@ -1151,7 +1122,6 @@ void TestMrpcScLeadingFrames() {
   config.settings.Set("window.SC_MRPC", {"-1000", "1000"});
   LeadingSetup s(config);
   const auto* h = s.module->MrpcLeadingMinusScPair(kFem, 4, 0);
-  const auto* tot = s.module->TotVsMrpcLeadingMinusScPair(kFem, 4, 0);
   s.FeedHits(10, {Hit(0, 524278, 5), Hit(1, 524278)});
   s.FeedHits(11, {Hit(4, 20)});
   CHECK_EQ(h->GetEntries(), 0.0);
@@ -1164,15 +1134,12 @@ void TestMrpcScLeadingFrames() {
   s.Feed(20, {multi});
   CHECK_EQ(h->GetEntries(), 2.0);
   CHECK_EQ(At(h, 630), 1.0);
-  CHECK_EQ(tot->GetEntries(), 1.0);
-  CHECK_EQ(At(tot, 630, 600), 1.0);
   CHECK_EQ(s.module->MrpcLeadingMinusScPair(kFem, 4, 1)->GetEntries(), 0.0);
   s.FeedHits(22, {Hit(0, 1000), Hit(1, 1100), Hit(4, 1050)});
   CHECK_EQ(h->GetEntries(), 2.0);
   s.engine.Reset();
   s.FeedHits(23, {Hit(4, 10)});
   CHECK_EQ(h->GetEntries(), 0.0);
-  CHECK_EQ(tot->GetEntries(), 0.0);
 }
 
 void TestMrpcScCanvases() {
@@ -1181,11 +1148,13 @@ void TestMrpcScCanvases() {
   config.detectors.planes[1].nSegments = 24;
   config.channels.channels.erase(config.channels.channels.begin() + 4, config.channels.channels.begin() + 6);
   const std::uint32_t boards[] = {0xc0000220, 0xc0000221};
+  const char* labels[] = {"192.0.2.32", "192.0.2.33"};
   const int up[] = {5, 7, 13, 15, 21, 23, 29, 31};
+  auto boardFor = [](int plate, int strip) { return plate == 2 || (plate == 1 && strip >= 4) ? 1 : 0; };
   std::vector<std::uint64_t> hits[2];
   for (int plate = 2; plate >= 0; --plate) {
-    const int board = plate == 2 ? 1 : 0;
     for (int strip = 7; strip >= 0; --strip) for (int side = 1; side >= 0; --side) {
+      const int board = boardFor(plate, strip);
       const int ch = up[strip] + (plate == 1 ? 32 : 0) - side * 4;
       config.channels.channels.push_back(e88::MappedChannel{boards[board], ch, 1, plate * 8 + strip, side,
                                            "RPC" + std::to_string(plate) + (side == 0 ? "-U" : "-D") + std::to_string(strip)});
@@ -1197,7 +1166,8 @@ void TestMrpcScCanvases() {
     const auto& c = config.channels.channels[i];
     config.channels.byAddress[e88::ChannelMap::Address(c.femId, c.channel)] = static_cast<int>(i);
   }
-  LeadingSetup s(config);
+  HierarchyServer server;
+  LeadingSetup s(config, 1, &server);
   auto feed = [&](unsigned frame) {
     s.Feed(frame, {Frame(kFem, ::SubTimeFrame::TDC64H, frame, {Hit(0, 990), Hit(1, 1010), Hit(6, 1100)}),
                    Frame(boards[0], ::SubTimeFrame::TDC64H, frame, hits[0]),
@@ -1207,44 +1177,89 @@ void TestMrpcScCanvases() {
   auto check = [&](int entries) {
     TMemFile file("canvases.root", "RECREATE");
     s.registry.Write(&file);
-    int count = 0;
+    int channelCount = 0, analysisCount = 0;
     const std::vector<std::string> leaves = {"leading_minus_sc1_pair", "leading_minus_sc2_pair",
-        "t1_minus_leading", "tot_channels", "tot_vs_leading_minus_sc1_pair", "tot_vs_leading_minus_sc2_pair"};
-    for (const auto& leaf : leaves) for (int plate = 0; plate < 3; ++plate) for (int side = 0; side < 2; ++side) {
-      const std::string folder = std::string("Channels/") + (plate == 2 ? "192.0.2.33" : "192.0.2.32") +
-                                 "/" + leaf + "/";
-      const std::string name = "MRPC" + std::to_string(plate) + (side == 0 ? "_U" : "_D");
-      auto* canvas = file.Get<TCanvas>((folder + name).c_str());
-      CHECK(canvas != nullptr);
-      if (!canvas) continue;
-      ++count;
-      CHECK(canvas->GetPad(9) == nullptr);
-      for (int strip = 0; strip < 8; ++strip) {
-        auto* pad = canvas->GetPad(strip + 1);
-        CHECK(pad != nullptr);
-        if (!pad) continue;
-        const int ch = up[strip] + (plate == 1 ? 32 : 0) - side * 4;
-        const std::string histName = "ch" + std::string(ch < 10 ? "0" : "") + std::to_string(ch);
-        auto* hist = dynamic_cast<TH1*>(pad->GetPrimitive(histName.c_str()));
-        CHECK(hist != nullptr);
-        if (hist) {
-          const double expected = leaf.find("sc2") == std::string::npos ? double(entries) : 0.0;
-          CHECK_EQ(hist->GetEntries(), expected);
+        "t1_minus_leading", "tot_channels"};
+    for (const auto& leaf : leaves) {
+      const bool sc = leaf.find("leading_minus_sc") == 0;
+      const std::string analysis = "DAQ/analysis/MRPC/" + (sc ? std::string("leading_minus_sc_pair/") : std::string{}) + leaf + "/";
+      for (int plate = 0; plate < 3; ++plate) for (int side = 0; side < 2; ++side) {
+        const std::string name = "MRPC" + std::to_string(plate) + (side == 0 ? "_U" : "_D");
+        const double expected = leaf.find("sc2") == std::string::npos ? double(entries) : 0.0;
+        auto checkPad = [&](TVirtualPad* pad, int strip) {
+          CHECK(pad != nullptr);
+          if (!pad) return;
+          const int ch = up[strip] + (plate == 1 ? 32 : 0) - side * 4;
+          const std::string histName = "ch" + std::string(ch < 10 ? "0" : "") + std::to_string(ch);
+          auto* hist = dynamic_cast<TH1D*>(pad->GetPrimitive(histName.c_str()));
+          CHECK(hist != nullptr);
           const double t = 40 + plate * 10 + strip;
-          if (leaf.find("tot_vs_") == 0) {
-            auto* corr = dynamic_cast<TH2D*>(hist);
-            CHECK(corr != nullptr);
-            if (corr) CHECK_EQ(At(corr, t, 20), expected);
-          } else {
-            auto* one = dynamic_cast<TH1D*>(hist);
-            CHECK(one != nullptr);
-            if (one) CHECK_EQ(At(one, leaf == "tot_channels" ? 20 : leaf == "t1_minus_leading" ? 100 - t : t), expected);
+          if (hist) {
+            CHECK_EQ(hist->GetEntries(), expected);
+            CHECK_EQ(At(hist, leaf == "tot_channels" ? 20 : leaf == "t1_minus_leading" ? 100 - t : t), expected);
+          }
+          if (sc) {
+            auto* red = dynamic_cast<TH1D*>(pad->GetPrimitive((histName + "_t1").c_str()));
+            CHECK(red != nullptr);
+            if (red) {
+              CHECK_EQ(red->GetEntries(), expected);
+              CHECK_EQ(At(red, t), expected);
+              CHECK_EQ(red->GetLineColor(), kRed);
+            }
+          }
+        };
+        for (int board = 0; board < 2; ++board) {
+          bool present = false;
+          for (int strip = 0; strip < 8; ++strip) present |= boardFor(plate, strip) == board;
+          if (!present) continue;
+          const std::string folder = "Channels/" + std::string(labels[board]) + "/" + leaf + "/";
+          auto* canvas = file.Get<TCanvas>((folder + name).c_str());
+          CHECK(canvas != nullptr);
+          if (!canvas) continue;
+          ++channelCount;
+          CHECK(canvas->GetPad(9) == nullptr);
+          for (int strip = 0; strip < 8; ++strip) {
+            if (boardFor(plate, strip) == board) checkPad(canvas->GetPad(strip + 1), strip);
+            else CHECK(canvas->GetPad(strip + 1)->GetListOfPrimitives()->GetSize() == 0);
           }
         }
-        CHECK(file.Get<TH1>((folder + histName).c_str()) != nullptr);
+        auto* canvas = file.Get<TCanvas>((analysis + name).c_str());
+        auto* live = dynamic_cast<TCanvas*>(server.GetSniffer()->FindTObjectInHierarchy(("/" + analysis + name).c_str()));
+        CHECK(canvas != nullptr);
+        CHECK(live != nullptr);
+        if (!canvas || !live) continue;
+        ++analysisCount;
+        CHECK(canvas->GetPad(9) == nullptr);
+        for (int strip = 0; strip < 8; ++strip) {
+          checkPad(canvas->GetPad(strip + 1), strip);
+          auto* pad = live->GetPad(strip + 1);
+          checkPad(pad, strip);
+          if (!pad) continue;
+          const int ch = up[strip] + (plate == 1 ? 32 : 0) - side * 4;
+          const std::string histName = "ch" + std::string(ch < 10 ? "0" : "") + std::to_string(ch);
+          const std::string folder = "/Channels/" + std::string(labels[boardFor(plate, strip)]) + "/" + leaf + "/";
+          auto* source = server.GetSniffer()->FindTObjectInHierarchy((folder + histName).c_str());
+          CHECK(source != nullptr);
+          CHECK(pad->GetPrimitive(histName.c_str()) == source);
+          if (sc) {
+            auto* red = server.GetSniffer()->FindTObjectInHierarchy((folder + histName + "_t1").c_str());
+            CHECK(red != nullptr);
+            CHECK(pad->GetPrimitive((histName + "_t1").c_str()) == red);
+          }
+        }
       }
+      const auto hierarchy = server.Request("/" + analysis + "h.json");
+      std::set<std::string> names;
+      for (const auto& name : HierarchyNames(hierarchy)) {
+        auto* item = server.GetSniffer()->FindTObjectInHierarchy(("/" + analysis + name).c_str());
+        CHECK(dynamic_cast<TCanvas*>(item) != nullptr);
+        CHECK(names.insert(name).second);
+      }
+      const std::set<std::string> expectedNames = {"MRPC0_U", "MRPC0_D", "MRPC1_U", "MRPC1_D", "MRPC2_U", "MRPC2_D"};
+      CHECK(names == expectedNames);
     }
-    CHECK_EQ(count, 36);
+    CHECK_EQ(channelCount, 32);
+    CHECK_EQ(analysisCount, 24);
   };
   feed(30);
   check(1);
@@ -1252,6 +1267,83 @@ void TestMrpcScCanvases() {
   check(2);
   s.engine.Reset();
   check(0);
+}
+
+
+void TestChannelSummaryHierarchyOrder() {
+  auto config = LeadingConfig();
+  config.detectors.planes[1].nSegments = 17;
+  config.detectors.planes.push_back(e88::Plane{"REFC", 0, 0, 1, 2, "LT"});
+  config.detectors.planes.push_back(e88::Plane{"SC", 1, 0, 1, 2, "LT"});
+  for (int side = 0; side < 2; ++side) {
+    config.channels.channels.push_back(e88::MappedChannel{kFem, 10 + side, 1, 8, side, "MRPC1"});
+    config.channels.channels.push_back(e88::MappedChannel{kFem, 12 + side, 1, 16, side, "MRPC2"});
+    config.channels.channels.push_back(e88::MappedChannel{kFem, 14 + side, 4, 0, side, "REFC"});
+    config.channels.channels.push_back(e88::MappedChannel{kFem, 16 + side, 5, 0, side, "SC2"});
+  }
+  config.channels.byAddress.clear();
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& channel = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(channel.femId, channel.channel)] = static_cast<int>(i);
+  }
+  HierarchyServer server;
+  monitor::HistRegistry registry(&server);
+  monitor::Engine engine(registry, {});
+  engine.Add(std::make_unique<e88::E88Module>(std::move(config)));
+  engine.Book();
+  engine.BeginRun({1});
+  auto check = [&]() {
+    for (const std::string leaf : {"leading_minus_sc1_pair", "leading_minus_sc2_pair", "t1_minus_leading", "tot_channels"}) {
+      const std::string folder = "/Channels/192.0.2.16/" + leaf + "/";
+      const auto hierarchy = server.Request(folder + "h.json");
+      const auto children = HierarchyNames(hierarchy);
+      std::set<std::string> expected = {"MRPC0_U", "MRPC0_D", "MRPC1_U", "MRPC1_D", "MRPC2_U", "MRPC2_D",
+                                        "AC_SUM_seg00_07", "REFC_layer0_U", "REFC_layer0_D"};
+      if (leaf == "t1_minus_leading" || leaf == "tot_channels") {
+        expected.insert({"SC1_U", "SC1_D", "SC2_U", "SC2_D"});
+      }
+      if (leaf == "tot_channels") expected.insert("TRIG");
+      std::set<std::string> summaries, channels;
+      bool seenChannel = false, seenSummary = false;
+      int canvases = 0;
+      for (const auto& name : children) {
+        auto* item = server.GetSniffer()->FindTObjectInHierarchy((folder + name).c_str());
+        CHECK(item != nullptr);
+        const bool canvas = dynamic_cast<TCanvas*>(item) != nullptr;
+        if (canvas) {
+          ++canvases;
+          const char* sameFolder = server.GetSniffer()->GetItemField((folder + name).c_str(), "_nda_canvas_same_folder");
+          CHECK(sameFolder != nullptr);
+          if (sameFolder) CHECK_EQ(std::string(sameFolder), std::string("true"));
+        }
+        if (name.rfind("ch", 0) == 0) {
+          if (leaf == "tot_channels") CHECK(!seenSummary);
+          seenChannel = true;
+          CHECK(channels.insert(name).second);
+        } else {
+          if (leaf != "tot_channels") CHECK(!seenChannel);
+          seenSummary = true;
+          CHECK(canvas);
+          CHECK(expected.count(name) == 1);
+          CHECK(summaries.insert(name).second);
+        }
+      }
+      const std::regex metadataPattern(R"json("_nda_canvas_same_folder"\s*:\s*"true")json");
+      int serializedCanvases = 0;
+      for (std::sregex_iterator it(hierarchy.begin(), hierarchy.end(), metadataPattern), end; it != end; ++it)
+        ++serializedCanvases;
+      CHECK_EQ(serializedCanvases, canvases);
+      CHECK(summaries == expected);
+      CHECK(channels.count("ch04") == 1);
+      if (leaf == "leading_minus_sc1_pair" || leaf == "leading_minus_sc2_pair") {
+        CHECK(channels.count("ch04_t1") == 1);
+        CHECK(channels.count("ch04_overlay") == 1);
+      }
+    }
+  };
+  check();
+  engine.Reset();
+  check();
 }
 
 void TestChannelSummarySegments() {
@@ -1298,6 +1390,102 @@ void TestChannelSummarySegments() {
   }
 }
 
+void TestScAnalysisCanvases() {
+  auto config = LeadingConfig();
+  config.detectors.planes[0].nSegments = 9;
+  config.channels.channels[2].femId = kReceiver;
+  config.detectors.planes.push_back(e88::Plane{"SC", 1, 0, 9, 2, "LT"});
+  config.channels.channels.push_back(e88::MappedChannel{kFem, 9, 0, 8, 0, "SC1-last-U"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 10, 0, 8, 1, "SC1-last-D"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 11, 4, 0, 0, "SC2-first-U"});
+  config.channels.channels.push_back(e88::MappedChannel{kFem, 12, 4, 0, 1, "SC2-first-D"});
+  config.channels.channels.push_back(e88::MappedChannel{kFem, 13, 4, 8, 0, "SC2-last-U"});
+  config.channels.channels.push_back(e88::MappedChannel{kReceiver, 14, 4, 8, 1, "SC2-last-D"});
+  config.channels.byAddress.clear();
+  std::vector<std::uint64_t> hits[2];
+  for (std::size_t i = 0; i < config.channels.channels.size(); ++i) {
+    const auto& channel = config.channels.channels[i];
+    config.channels.byAddress[e88::ChannelMap::Address(channel.femId, channel.channel)] = static_cast<int>(i);
+    const auto& plane = config.detectors.planes[channel.plane];
+    if (plane.detector != "SC") continue;
+    const double time = 900 + 20 * plane.module + 5 * channel.side + channel.segment;
+    const double tot = 10 + 10 * plane.module + 5 * channel.side;
+    hits[channel.femId == kFem ? 0 : 1].push_back(Hit(channel.channel, time, tot));
+  }
+  hits[0].push_back(Hit(6, 1000));
+  HierarchyServer server;
+  LeadingSetup s(config, 1, &server);
+  auto feed = [&](unsigned frame) {
+    s.Feed(frame, {Frame(kFem, ::SubTimeFrame::TDC64H, frame, hits[0]),
+                   Frame(kReceiver, ::SubTimeFrame::TDC64H, frame, hits[1])});
+    s.engine.Update();
+  };
+  auto check = [&](double entries) {
+    TMemFile output("sc-analysis-canvases.root", "RECREATE");
+    s.registry.Write(&output);
+    for (const char* leaf : {"leading_minus_sc_pair", "leading_minus_sc1_pair", "leading_minus_sc2_pair"})
+      CHECK(output.Get((std::string("DAQ/analysis/SC/") + leaf).c_str()) == nullptr);
+    int count = 0;
+    for (const std::string leaf : {"t1_minus_leading", "tot_channels"}) {
+      const std::string folder = "DAQ/analysis/SC/" + leaf + "/";
+      std::set<std::string> expectedNames;
+      for (int module = 0; module < 2; ++module) for (int side = 0; side < 2; ++side) for (int block = 0; block < 2; ++block) {
+        const std::string name = "SC" + std::to_string(module + 1) + (side == 0 ? "_U" : "_D") +
+                                 (block == 0 ? "_seg00_07" : "_seg08_08");
+        expectedNames.insert(name);
+        auto* canvas = output.Get<TCanvas>((folder + name).c_str());
+        auto* live = dynamic_cast<TCanvas*>(server.GetSniffer()->FindTObjectInHierarchy(("/" + folder + name).c_str()));
+        CHECK(canvas != nullptr);
+        CHECK(live != nullptr);
+        if (!canvas || !live) continue;
+        ++count;
+        CHECK(canvas->GetPad(9) == nullptr);
+        for (int slot = 0; slot < 8; ++slot) {
+          const e88::MappedChannel* mapped = nullptr;
+          for (const auto& channel : config.channels.channels) {
+            const auto& plane = config.detectors.planes[channel.plane];
+            if (plane.detector == "SC" && plane.module == module && channel.side == side && channel.segment == block * 8 + slot)
+              mapped = &channel;
+          }
+          auto* pad = canvas->GetPad(slot + 1);
+          auto* livePad = live->GetPad(slot + 1);
+          CHECK(pad && livePad);
+          if (!pad || !livePad) continue;
+          if (!mapped) {
+            CHECK_EQ(pad->GetListOfPrimitives()->GetSize(), 0);
+            CHECK_EQ(livePad->GetListOfPrimitives()->GetSize(), 0);
+            continue;
+          }
+          const std::string histName = "ch" + std::string(mapped->channel < 10 ? "0" : "") + std::to_string(mapped->channel);
+          const std::string sourceFolder = "Channels/" + std::string(mapped->femId == kFem ? "192.0.2.16" : "192.0.2.10") + "/" + leaf + "/";
+          auto* source = dynamic_cast<TH1D*>(server.GetSniffer()->FindTObjectInHierarchy(("/" + sourceFolder + histName).c_str()));
+          CHECK(source != nullptr);
+          CHECK(livePad->GetPrimitive(histName.c_str()) == source);
+          auto* saved = dynamic_cast<TH1D*>(pad->GetPrimitive(histName.c_str()));
+          CHECK(saved != nullptr);
+          const double value = leaf == "tot_channels" ? 10 + 10 * module + 5 * side : 100 - 20 * module - 5 * side - mapped->segment;
+          for (const auto* hist : {source, saved}) if (hist) {
+            CHECK_EQ(hist->GetEntries(), entries);
+            CHECK_EQ(At(hist, value), entries);
+          }
+          CHECK(output.Get<TH1D>((sourceFolder + histName).c_str()) != nullptr);
+          CHECK(pad->GetPrimitive((histName + "_t1").c_str()) == nullptr);
+        }
+      }
+      const auto names = HierarchyNames(server.Request("/" + folder + "h.json"));
+      CHECK_EQ(names.size(), std::size_t{8});
+      CHECK(std::set<std::string>(names.begin(), names.end()) == expectedNames);
+    }
+    CHECK_EQ(count, 16);
+  };
+  feed(10);
+  check(1);
+  feed(11);
+  check(2);
+  s.engine.Reset();
+  check(0);
+}
+
 void TestRefcChannelPlots() {
   auto config = LeadingConfig();
   config.t1Leading = {-100, 100, -100, 100, 1};
@@ -1329,10 +1517,7 @@ void TestRefcChannelPlots() {
   CHECK_EQ(s.module->LeadingMinusScPair(fem, 1, 1)->GetEntries(), 2.0);
   CHECK_EQ(At(s.module->LeadingMinusScPair(fem, 1, 0), 50), 1.0);
   CHECK_EQ(At(s.module->LeadingMinusScPair(fem, 1, 0), -50), 1.0);
-  CHECK_EQ(At(s.module->TotVsLeadingMinusScPair(fem, 1, 1), 20, 10), 1.0);
-  CHECK_EQ(s.module->TotVsLeadingMinusScPair(fem, 1, 0)->GetEntries(), 2.0);
   CHECK_EQ(s.module->T1Leading(fem, 1)->GetEntries(), 2.0);
-  CHECK_EQ(At(s.module->TotVsT1Leading(fem, 1), 70, 10), 1.0);
   CHECK_EQ(s.module->MrpcMinusSc()->GetEntries(), 6.0);
   CHECK_EQ(s.module->Pairs(5), std::uint64_t{0});
   CHECK_EQ(std::string(s.module->LeadingMinusScPair(fem, 1, 0)->GetXaxis()->GetTitle()),
@@ -1341,7 +1526,7 @@ void TestRefcChannelPlots() {
     TMemFile file("refc_canvases.root", "RECREATE");
     s.registry.Write(&file);
     for (const auto& leaf : {"t1_minus_leading", "leading_minus_sc1_pair", "leading_minus_sc2_pair",
-                            "tot_vs_leading_minus_sc1_pair", "tot_vs_leading_minus_sc2_pair", "tot_channels"}) {
+                            "tot_channels"}) {
       const std::string prefix = "Channels/192.168.10.35/" + std::string(leaf) + "/";
       for (int layer = 0; layer < 2; ++layer) for (int side = 0; side < 2; ++side) {
         const std::string name = "REFC_layer" + std::to_string(layer) + (side ? "_D" : "_U");
@@ -1407,21 +1592,17 @@ void TestAcChannelPlots() {
              Frame(kReceiver, ::SubTimeFrame::TDC64H, 1, {Hit(0, 1020), Hit(1, 1040)}),
              Frame(fem, ::SubTimeFrame::TDC64H, 1, hits)});
   CHECK_EQ(s.module->LeadingMinusScPair(fem, 33, 0)->GetEntries(), 2.0);
-  CHECK_EQ(s.module->TotVsLeadingMinusScPair(fem, 33, 0)->GetEntries(), 0.0);
-  CHECK_EQ(s.module->TotVsT1Leading(fem, 33)->GetEntries(), 0.0);
   CHECK_EQ(s.module->T1Leading(fem, 33)->GetEntries(), 1.0);
   CHECK_EQ(s.module->LeadingMinusScPair(fem, 17, 0)->GetEntries(), 3.0);
   CHECK_EQ(At(s.module->LeadingMinusScPair(fem, 17, 0), 250), 1.0);
   CHECK_EQ(s.module->LeadingMinusScPair(fem, 17, 0)->GetXaxis()->GetXmax(), 300.0);
   CHECK_EQ(s.module->LeadingMinusScPair(fem, 34, 0)->GetXaxis()->GetXmax(), 100.0);
-  CHECK_EQ(At(s.module->TotVsLeadingMinusScPair(fem, 17, 1), 220, 10), 1.0);
-  CHECK_EQ(s.module->TotVsLeadingMinusScPair(fem, 17, 0)->GetEntries(), 2.0);
   CHECK_EQ(s.module->MrpcMinusSc()->GetEntries(), 6.0);
   TMemFile file("ac_canvases.root", "RECREATE");
   s.registry.Write(&file);
   const std::string groups[] = {"AC_SUM", "AC_SUM_QTC", "AC_AC1_CH", "AC_AC2_CH"};
   for (const auto& leaf : {"t1_minus_leading", "leading_minus_sc1_pair", "leading_minus_sc2_pair",
-                          "tot_vs_leading_minus_sc1_pair", "tot_vs_leading_minus_sc2_pair", "tot_channels"}) {
+                          "tot_channels"}) {
     const std::string prefix = "Channels/192.168.10.34/" + std::string(leaf) + "/";
     for (int group = 0; group < 4; ++group) for (int block = 0; block < (group < 2 ? 2 : 1); ++block) {
       const std::string name = groups[group] + (group >= 2 ? "" : block == 0 ? "_seg00_07" : "_seg08_15");
@@ -1443,7 +1624,6 @@ void TestAcChannelPlots() {
   if (tot) CHECK_EQ(tot->GetEntries(), 1.0);
   s.engine.Reset();
   CHECK_EQ(s.module->LeadingMinusScPair(fem, 17, 0)->GetEntries(), 0.0);
-  CHECK_EQ(s.module->TotVsLeadingMinusScPair(fem, 17, 0)->GetEntries(), 0.0);
 }
 
 void TestT1ClusterSelection() {
@@ -1976,15 +2156,38 @@ void TestMatrixBoundaryResetAndOutput() {
     }
     CHECK_EQ(found, expected.size());
   };
+  const std::string channels = "Channels/192.0.2.16/";
+  auto checkNoTot2D = [&](TMemFile& output) {
+    for (const char* leaf : {"tot_vs_t1_minus_leading", "tot_vs_leading_minus_sc1_pair", "tot_vs_leading_minus_sc2_pair"})
+      CHECK(output.Get((channels + leaf).c_str()) == nullptr);
+  };
+  {
+    TMemFile output("matrix-boundary-empty.root", "RECREATE");
+    s.registry.Write(&output);
+    checkNoTot2D(output);
+  }
   for (int cycle = 0; cycle < 3; ++cycle) {
     for (const auto* hist : {s.module->T1ClusterMatrix(), s.module->T1TightClusterMatrix(), s.module->ScMrpcClusterMatrix()}) {
       check(hist);
       CHECK_EQ(hist->GetEntries(), 0.0);
     }
     s.FeedHits(cycle + 1, {Hit(0, 760), Hit(1, 760), Hit(4, 770), Hit(5, 770), Hit(6, 1000)});
-    s.engine.Update();
+    s.engine.EndRun();
     TMemFile output("matrix-boundary.root", "RECREATE");
     s.registry.Write(&output);
+    checkNoTot2D(output);
+    for (const char* path : {"t1_minus_leading/ch04", "leading_minus_sc1_pair/ch04", "leading_minus_sc1_pair/ch04_t1",
+                             "tot_channels/ch04"}) {
+      auto* hist = output.Get<TH1D>((channels + path).c_str());
+      CHECK(hist);
+      if (hist) {
+        CHECK_EQ(hist->GetDimension(), 1);
+        CHECK_EQ(hist->GetEntries(), 1.0);
+      }
+    }
+    CHECK(output.Get<TH1D>((channels + "leading_minus_sc2_pair/ch04").c_str()));
+    CHECK(output.Get<TH1D>((channels + "leading_minus_sc2_pair/ch04_t1").c_str()));
+    CHECK(output.Get<TH2D>("E88/MRPC/tot_up"));
     for (const char* name : {"t1_sc_mrpc_cluster", "t1_sc_mrpc_cluster_tight", "sc_mrpc_cluster_100ns"}) {
       const std::string path = std::string("DAQ/analysis/") + name;
       auto* hist = output.Get<TH2D>(path.c_str());
@@ -2130,7 +2333,9 @@ int main() {
   TestMrpcScT1Overlay();
   TestMrpcScLeadingFrames();
   TestMrpcScCanvases();
+  TestChannelSummaryHierarchyOrder();
   TestChannelSummarySegments();
+  TestScAnalysisCanvases();
   TestT1ClusterSelection();
   TestT1ClusterMapping();
   TestT1ClusterFrames();

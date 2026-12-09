@@ -108,16 +108,11 @@ class E88Module : public monitor::Module {
   const TH2D* T1TightClusterMatrix() const { return fT1TightClusterMatrix; }
   const TH2D* ScMrpcClusterMatrix() const { return fScMrpcClusterMatrix; }
   const TH1D* T1Leading(std::uint32_t fem, int channel) const;
-  const TH2D* TotVsT1Leading(std::uint32_t fem, int channel) const;
   // SC module zero selects SC1 and module one selects SC2
   const TH1D* LeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const;
   const TH1D* T1LeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const;
-  const TH2D* TotVsLeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const;
   const TH1D* MrpcLeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const {
     return LeadingMinusScPair(fem, channel, scModule);
-  }
-  const TH2D* TotVsMrpcLeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const {
-    return TotVsLeadingMinusScPair(fem, channel, scModule);
   }
   // Histogram folder of a plane below E88/ (for example SC1, AC/SUM_QTC); see DisplayFolder in E88Module.cc.
   static std::string DisplayFolder(const Plane& plane);
@@ -129,7 +124,6 @@ class E88Module : public monitor::Module {
  private:
   struct Hit {
     double t = 0;
-    double tot = 0;
   };
   struct PlaneState {
     int sideCount = 1;
@@ -155,7 +149,6 @@ class E88Module : public monitor::Module {
   struct LeadingChannel {
     std::size_t mapIndex = 0;
     TH1D* hist = nullptr;
-    TH2D* totVsTime = nullptr;
     std::vector<Hit> pendingHits;
     std::vector<double> pendingT1;
     std::vector<Hit> currentHits;
@@ -172,7 +165,6 @@ class E88Module : public monitor::Module {
     std::size_t mapIndex = 0;
     std::array<TH1D*, 2> time{};
     std::array<TH1D*, 2> t1Time{};
-    std::array<TH2D*, 2> totVsTime{};
   };
   struct ClusterPair {
     double time = 0;

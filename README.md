@@ -175,7 +175,7 @@ selection and dead time across all counters, rather than selecting independently
 for each T1 or histogram. T1 is not required for SC acceptance. The TOF window and
 30 ns dead time are fixed analysis cuts.
 
-Accepted SC pairs supply all SC-reference timing plots and ToT correlations,
+Accepted SC pairs supply all SC-reference timing plots,
 the ordinary and tight T1 matrices, the matrix without T1, the SC pair time-frame
 counts, and the SC-dependent distributions, fractions and sideband diagnostics in
 `DAQ/analysis`. Each of these analyses then applies its own documented conditions.
@@ -192,14 +192,12 @@ Gaps, Reset and new runs clear this state. Pending candidates at a gap or end of
 run are evaluated with the available data. This selection does not change whether
 an individual histogram joins its hit and reference across time frames.
 
-For each mapped MRPC channel, the E88 module books four distributions below `Channels/<IP>`:
+For each mapped MRPC channel, the E88 module books two one dimensional TOF distributions below `Channels/<IP>`:
 
 | Folder | Quantity |
 |---|---|
 | `leading_minus_sc1_pair/chNN` | MRPC channel leading time minus SC1 pair mean time |
 | `leading_minus_sc2_pair/chNN` | MRPC channel leading time minus SC2 pair mean time |
-| `tot_vs_leading_minus_sc1_pair/chNN` | MRPC ToT versus the SC1 time difference |
-| `tot_vs_leading_minus_sc2_pair/chNN` | MRPC ToT versus the SC2 time difference |
 
 The `leading_minus_sc1_pair` and `leading_minus_sc2_pair` folders also contain overview canvases named
 `MRPC0_U`, `MRPC0_D`, `MRPC1_U`, `MRPC1_D`, `MRPC2_U` and `MRPC2_D`, for the groups mapped to that IP.
@@ -222,15 +220,17 @@ ToT. The SC reference must already have passed the shared MRPC-pair eligibility
 condition, which can be satisfied by another MRPC pair. Multiple qualifying
 triggers do not duplicate a combination.
 All three times must be available in the current input time frame; this overlay
-does not join triggers across time frames. Both the black distributions and the
-ToT correlations use the same accepted SC references.
+does not join triggers across time frames. Both the black and red distributions
+use the same accepted SC references.
 
-The same MRPC overview layout is available in `t1_minus_leading` and
-`tot_vs_leading_minus_sc1_pair` / `tot_vs_leading_minus_sc2_pair`. Correlation pads
-use a color map. The `t1_minus_leading` folder also contains SC summaries by side.
+The same MRPC overview layout is available in `t1_minus_leading`.
+The `t1_minus_leading` folder also contains SC summaries by side.
 For non-MRPC planes with more than eight segments, summaries are split into blocks
 of eight, named for example `SC1_U_seg00_07`. Pad positions follow segment number,
 including blank positions for channels absent from that IP.
+In the browser, detector summary canvases appear before individual channel entries in
+`leading_minus_sc1_pair`, `leading_minus_sc2_pair` and `t1_minus_leading`, with channel entries
+retaining their existing numeric order.
 
 Every mapped detector channel also has a one dimensional reconstructed ToT histogram
 at `Channels/<IP>/tot_channels/chNN`, with 240 bins from -10 to 50 ns (0.25 ns per bin). A valid
@@ -240,26 +240,54 @@ side summaries, including MRPC0 through MRPC2, SC, AC, REFC and trigger planes.
 Individual histograms are listed in channel number order. All summaries share their
 individual histogram objects and support live updates, saving and resets.
 
-Reconstructed widths are used by the new `Channels/<IP>/tot_channels/chNN`,
-`tot_vs_t1_minus_leading/chNN` and `tot_vs_leading_minus_scX_pair/chNN` plots.
+MRPC overview canvases are also grouped below `DAQ/analysis/MRPC`; the existing `Channels/<IP>` views remain available:
+
+```text
+DAQ/analysis/MRPC/
+|-- t1_minus_leading/
+|-- tot_channels/
+`-- leading_minus_sc_pair/
+    |-- leading_minus_sc1_pair/
+    `-- leading_minus_sc2_pair/
+```
+
+Each leaf contains `MRPC0_U`, `MRPC0_D`, `MRPC1_U`, `MRPC1_D`, `MRPC2_U` and `MRPC2_D` in the same four by two layout.
+These canvases draw the existing channel histogram objects, without additional filling or duplicate counts.
+The SC TOF canvases use the same black accepted-SC distributions and red subsets selected by the common T1 conditions above.
+Live updates, ROOT-file saving, global Reset and browser local Reset retain their existing behavior.
+
+The existing SC T1 time-difference and reconstructed ToT summaries are grouped below `DAQ/analysis/SC`:
+
+```text
+DAQ/analysis/SC/
+|-- t1_minus_leading/
+`-- tot_channels/
+```
+
+Each leaf groups SC1 and SC2 summaries by side and blocks of up to eight segments, following the channel map
+and the existing names such as `SC1_U_seg00_07`. The canvas count depends on the mapped sides and segment blocks.
+These canvases share the existing channel histogram objects and retain the `Channels/<IP>` views,
+selection conditions, counts, live updates, ROOT-file saving and global and browser local Reset behavior.
+
+Reconstructed widths are used by the one dimensional
+`Channels/<IP>/tot_channels/chNN` plots.
 The existing `E88/<detector>/tot_up`, `tot_down` and single-sided `tot` plots
 continue to use the positive encoded `hit.tot` field converted to ns.
 The generic `Channels/<IP>/tot` plot also retains its original main behavior,
 including its existing fallback for HR-TDC words with zero encoded ToT.
 
-Mapped REFC channels have the same per-channel T1 and SC-reference timing plots and
-ToT correlations as MRPC channels. The current map places twelve REFC channels on
-192.168.10.35. Summary canvases in `t1_minus_leading`, both `leading_minus_scX_pair`
-and both `tot_vs_leading_minus_scX_pair` folders use `REFC_layer0_U`, `REFC_layer0_D`,
+Mapped REFC channels have the same per-channel T1 and SC-reference timing plots
+as MRPC channels. The current map places twelve REFC channels on
+192.168.10.35. Summary canvases in `t1_minus_leading` and both `leading_minus_scX_pair`
+folders use `REFC_layer0_U`, `REFC_layer0_D`,
 `REFC_layer1_U` and `REFC_layer1_D`, with segments zero through two in the first three
 pads. The existing `tot_channels` spectra and summaries retain their current binning.
 REFC T1 ranges share `--t1-mrpc-range` and `--t1-bin-ns`; SC-reference ranges share
 `window.SC_MRPC`. REFC does not contribute to MRPC pair or SC-MRPC coincidence counters.
 All in-window REFC hit and accepted SC-pair combinations are counted without a REFC opposite-side
-coincidence requirement. ToT correlations require a positive reconstructed width.
+coincidence requirement.
 
-AC SUM, SUM QTC, AC1 and AC2 channels use the same per-channel timing and correlation
-folders. The current map puts all 48 AC channels on 192.168.10.34. Summary groups are
+AC SUM, SUM QTC, AC1 and AC2 channels use the same per-channel timing folders. The current map puts all 48 AC channels on 192.168.10.34. Summary groups are
 `AC_SUM_seg00_07`, `AC_SUM_seg08_15`, `AC_SUM_QTC_seg00_07`, `AC_SUM_QTC_seg08_15`,
 `AC_AC1_CH` and `AC_AC2_CH`. Pads follow segment order, including channels whose
 hardware numbers wrap at the end of a group. AC T1 ranges share `--t1-mrpc-range`
@@ -267,7 +295,7 @@ and `--t1-bin-ns`. AC SC-reference ranges use the existing detector time-window
 settings: `window.AC` with per-plane overrides such as `window.AC_SUM_QTC`.
 The current parameters specify -100 to 100 ns for AC and -100 to 300 ns for SUM QTC.
 Every in-window AC hit and accepted SC-pair combination is filled. Throttling vetoes suppress
-reconstructed `tot_channels` entries and ToT correlations while keeping leading-time entries.
+reconstructed `tot_channels` entries while keeping leading-time entries.
 AC hits do not count as MRPC coincidences. The new `tot_channels` spectra use
 -10 to 50 ns in 0.25 ns bins.
 
@@ -284,12 +312,8 @@ heartbeat offsets within a time frame are included.
 
 The time range and binning match `DAQ/analysis/mrpc_minus_sc_pair`: `window.SC_MRPC` in the settings file,
 default -200 to 200 ns with 400 bins. SC1 and SC2 references are kept separate, and channels are listed in
-ascending channel number order. The horizontal axis of the two dimensional distributions is the time
-difference; the vertical axis is that MRPC pulse's reconstructed ToT in ns, with 250 bins from -10 to 500 ns.
-Only positive ToT values enter these correlations; hits without ToT still enter the one dimensional plots.
-ToT values at or above 500 ns enter overflow. At the defaults the two new correlations together use about
-1.6 MB per MRPC channel for bin contents. The time differences are uncorrected and ToT is not converted to
-charge. These plots allow inspection of timing dependence on ToT without applying a time walk correction.
+ascending channel number order. Hits without a valid ToT still enter these one dimensional plots.
+The time differences are uncorrected; no time walk correction is applied.
 
 `DAQ/analysis/t1_sc_mrpc_cluster` is a separate matrix of two-ended SC and MRPC
 pairs associated with each T1. Its overview is `t1_sc_mrpc_cluster_canvas`.
@@ -400,14 +424,7 @@ Every combination in the configured range is counted once, including hits withou
 opposite side coincidence. Positive values mean the detector hit arrived before T1. Counts are combinations,
 not events. The channel named `T1` in the channel map supplies the reference; a missing T1 mapping produces a warning.
 
-The matching two dimensional distributions are `Channels/<IP>/tot_vs_t1_minus_leading/chNN`.
-The horizontal axis is `T1 - leading time [ns]` in both distributions. The vertical axis of the two dimensional
-distribution is `ToT [ns]`, with 250 bins from -10 to 500 ns. It uses the same
-T1 and hit combinations but requires a positive ToT reconstructed from the edge pair. Hits without ToT remain
-in the one dimensional distribution only. ToT values at or above 500 ns go into overflow. There is no additional
-ToT window or opposite side coincidence cut. Both folders list channels in ascending channel number order.
-The time axes share the options below. At the defaults each two dimensional histogram uses about 4 MB for bin
-contents, scaling with the number of mapped SC, MRPC, REFC and AC channels and the number of time bins.
+Channels are listed in ascending channel number order. The T1 time axes use the options below.
 
 Both `nda-replay` and `nda-online-monitor` accept:
 

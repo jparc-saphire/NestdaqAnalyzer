@@ -30,7 +30,11 @@ class HistRegistry {
                double xhi);
   TH2D* Book2D(const std::string& folder, const std::string& name, const std::string& title, int nx, double xlo,
                double xhi, int ny, double ylo, double yhi);
-  TCanvas* BookCanvas(const std::string& folder, const std::string& name, const std::string& title);
+  // Optionally place a canvas before individual histograms in the HTTP folder
+  TCanvas* BookCanvas(const std::string& folder, const std::string& name, const std::string& title,
+                      bool beforeHistograms = false);
+  // Source histogram folders indexed by canvas pad number starting at one
+  void SetCanvasHistogramFolders(TCanvas* canvas, const std::vector<std::string>& folders);
   // Mark canvas contents as changed without painting unopened canvases
   void InvalidateCanvases();
   void RefreshCanvases();

@@ -92,3 +92,94 @@ generation = 'third';
 selected.fArray[1] = selected.fEntries = 1;
 assert.equal((await painter.getOnlineItem(canvasItem)).fPrimitives.arr[1].fEntries, 1);
 console.log('test_browser_reset: summary and individual overlay checks passed');
+
+
+const prefix = 'nested/server/Objects/';
+const analysisFolder = 'DAQ/analysis/MRPC/leading_minus_sc_pair/leading_minus_sc1_pair';
+const sourceFolders = ['Channels/192.0.2.16/leading_minus_sc1_pair',
+                       'Channels/192.0.2.17/leading_minus_sc1_pair', '', '', '', '', '', ''];
+const sourceItem = { path: prefix + analysisFolder + '/MRPC0_U', _kind: 'ROOT.TCanvas',
+  _nda_canvas_same_folder: true, _nda_canvas_folder: analysisFolder,
+  _nda_canvas_histogram_folders: sourceFolders.join('\n') };
+const rawItem = { path: prefix + sourceFolders[0] + '/ch05', _kind: 'ROOT.TH1D' };
+const rawSelectedItem = { path: prefix + sourceFolders[0] + '/ch05_t1', _kind: 'ROOT.TH1D' };
+const otherRawItem = { path: prefix + sourceFolders[1] + '/ch05', _kind: 'ROOT.TH1D' };
+const rawCanvasItem = { path: prefix + sourceFolders[0] + '/MRPC0_U',
+  _kind: 'ROOT.TCanvas', _nda_canvas_same_folder: true };
+const raw = { _typename: 'TH1D', fName: 'ch05', fArray: [0, 4, 0], fSumw2: [0, 4, 0], fEntries: 4 };
+const rawSelected = { _typename: 'TH1D', fName: 'ch05_t1', fArray: [0, 2, 0], fEntries: 2 };
+const otherRaw = { _typename: 'TH1D', fName: 'ch05', fArray: [0, 10, 0], fEntries: 10 };
+let sourceGeneration = 'source-first', sourcesVisible = false;
+const sourceRequests = [];
+const copy = value => JSON.parse(JSON.stringify(value));
+class SourceHierarchyPainter {
+  itemFullName(item) { return item.path; }
+  forEachItem(fn) {
+    fn(sourceItem);
+    if (sourcesVisible) for (const item of [rawItem, rawSelectedItem, otherRawItem, rawCanvasItem]) fn(item);
+  }
+  async getOnlineItem(item) {
+    sourceRequests.push(item);
+    if (item === rawItem) return copy(raw);
+    if (item === rawSelectedItem) return copy(rawSelected);
+    if (item === otherRawItem) return copy(otherRaw);
+    const contents = [copy(raw), copy(rawSelected)];
+    if (item === rawCanvasItem) return { _typename: 'TCanvas', fPrimitives: { arr: contents } };
+    return { _typename: 'TCanvas', fPrimitives: { arr: [
+      { _typename: 'TPad', fNumber: 2, fPrimitives: { arr: [copy(otherRaw)] } },
+      { _typename: 'TPad', fNumber: 1, fPrimitives: { arr: [
+        { _typename: 'TPad', fNumber: 7, fPrimitives: { arr: contents } }
+      ] } },
+      { _typename: 'TPad', fNumber: 4, fPrimitives: { arr: [] } }
+    ] } };
+  }
+  async executeCommand() { return 'source-original'; }
+}
+vm.runInNewContext(script, {
+  HierarchyPainter: SourceHierarchyPainter, Date: Clock,
+  httpRequest: async () => ({ fTitle: sourceGeneration }),
+  document: { getElementById: () => ({ style: {}, textContent: '' }) }
+});
+const sourcePainter = new SourceHierarchyPainter();
+const sourceHistograms = canvas => canvas.fPrimitives.arr[1].fPrimitives.arr[0].fPrimitives.arr;
+assert.equal(await sourcePainter.executeCommand('Control/ResetBrowser'), 'true');
+assert.deepEqual(sourceRequests, [sourceItem]);
+raw.fArray[1] = raw.fSumw2[1] = raw.fEntries = 9;
+rawSelected.fArray[1] = rawSelected.fEntries = 5;
+otherRaw.fArray[1] = otherRaw.fEntries = 14;
+let sourceDisplay = await sourcePainter.getOnlineItem(sourceItem);
+assert.equal(sourceDisplay.fPrimitives.arr[0].fPrimitives.arr[0].fEntries, 4);
+let sourceHists = sourceHistograms(sourceDisplay);
+assert.equal(sourceHists[0].fArray[1], 5);
+assert.equal(sourceHists[0].fSumw2[1], 5);
+assert.equal(sourceHists[0].fEntries, 5);
+assert.equal(sourceHists[1].fArray[1], 3);
+assert.equal(sourceHists[1].fEntries, 3);
+assert.equal((await sourcePainter.getOnlineItem(rawItem)).fEntries, 5);
+assert.equal((await sourcePainter.getOnlineItem(rawSelectedItem)).fEntries, 3);
+assert.equal((await sourcePainter.getOnlineItem(otherRawItem)).fEntries, 4);
+const rawDisplay = (await sourcePainter.getOnlineItem(rawCanvasItem)).fPrimitives.arr;
+assert.equal(rawDisplay[0].fEntries, 5);
+assert.equal(rawDisplay[1].fEntries, 3);
+assert.equal(raw.fEntries, 9);
+assert.equal(rawSelected.fEntries, 5);
+assert.equal(await sourcePainter.executeCommand('Control/ClearBrowserReset'), 'true');
+assert.equal(sourceHistograms(await sourcePainter.getOnlineItem(sourceItem))[0].fEntries, 9);
+sourcesVisible = true;
+assert.equal(await sourcePainter.executeCommand('Control/ResetBrowser'), 'true');
+raw.fArray[1] = raw.fSumw2[1] = raw.fEntries = 12;
+rawSelected.fArray[1] = rawSelected.fEntries = 6;
+otherRaw.fArray[1] = otherRaw.fEntries = 16;
+sourceDisplay = await sourcePainter.getOnlineItem(sourceItem);
+sourceHists = sourceHistograms(sourceDisplay);
+assert.equal(sourceHists[0].fEntries, 3);
+assert.equal(sourceHists[1].fEntries, 1);
+assert.equal(sourceDisplay.fPrimitives.arr[0].fPrimitives.arr[0].fEntries, 2);
+assert.equal((await sourcePainter.getOnlineItem(rawItem)).fEntries, 3);
+sourceGeneration = 'source-second';
+raw.fArray[1] = raw.fSumw2[1] = raw.fEntries = 2;
+rawSelected.fArray[1] = rawSelected.fEntries = 1;
+assert.equal(sourceHistograms(await sourcePainter.getOnlineItem(sourceItem))[0].fEntries, 2);
+assert.equal((await sourcePainter.getOnlineItem(rawItem)).fEntries, 2);
+assert.equal(await sourcePainter.executeCommand('Control/Other'), 'source-original');
+console.log('test_browser_reset: source canvas and nested hierarchy checks passed');
