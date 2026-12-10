@@ -6,7 +6,16 @@ const char* TofMonitorScript() {
   return R"JS(import { histogramMoments } from './tof-statistics.mjs';
 
 const INTERVAL = 30000;
+const FIT_RANGE_LOW = -15;
+const FIT_RANGE_HIGH = 0;
 const SUMS = ['fEntries', 'fTsumw', 'fTsumw2', 'fTsumwx', 'fTsumwx2'];
+
+function isBlackTofRow(row) {
+  if (typeof row?.key !== 'string' ||
+      !/(?:^|\/)Channels\/[^/]+\/(?:leading_minus_sc[12]_pair|leading_minus_mrpc[012]_pair)\/ch[0-9]+$/.test(row.key))
+    return false;
+  return row.hist?.fName === row.key.slice(row.key.lastIndexOf('/') + 1) && !!row.hist.fArray;
+}
 
 function arrayValues(value) {
   if (Array.isArray(value) || ArrayBuffer.isView(value)) return Array.from(value);
@@ -101,7 +110,7 @@ export function createTofMonitor(options = {}) {
     const base = oldRight && oldRight !== 'auto' ? oldRight : '0px';
     panel = doc.createElement('section');
     panel.className = 'nda-tof-statistics';
-    panel.setAttribute('aria-label', 'Red TOF statistics');
+    panel.setAttribute('aria-label', 'Black TOF statistics');
     panel.style.cssText = 'position:absolute;top:0;bottom:0;overflow:auto;box-sizing:border-box;' +
       'padding:10px;background:#f7f8fa;color:#202124;border-left:1px solid #cbd0d6;' +
       'font:12px/1.45 sans-serif;';
@@ -130,9 +139,10 @@ export function createTofMonitor(options = {}) {
     renderKey = key;
     const scroll = panel.scrollTop;
     panel.replaceChildren();
-    textElement('strong', 'Red TOF statistics', panel);
+    textElement('strong', 'Black TOF statistics', panel);
     textElement('div', basis?.since ? `Since browser reset ${basis.since}` : 'Cumulative distribution', panel);
     textElement('div', 'Gaussian + constant fit: at most once per 30 s', panel).style.color = '#626971';
+    textElement('div', `Fit range: ${number(FIT_RANGE_LOW)} to ${number(FIT_RANGE_HIGH)} ns`, panel);
     for (const row of rows) {
       const block = doc.createElement('div');
       block.style.cssText = 'border-top:1px solid #d6dbe1;margin-top:9px;padding-top:7px;';
@@ -147,7 +157,6 @@ export function createTofMonitor(options = {}) {
       if (row.fit?.status === 'ok' && Number.isFinite(row.fit.mean) && Number.isFinite(row.fit.sigma)) {
         textElement('div', `Gaussian mean: ${number(row.fit.mean)} ns`, block);
         textElement('div', `Gaussian sigma: ${number(row.fit.sigma)} ns`, block);
-        textElement('div', `Fit range: ${number(row.fit.rangeLow)} to ${number(row.fit.rangeHigh)} ns`, block);
         textElement('div', `Fit data: ${new Date(row.fitAt).toLocaleTimeString()}`, block);
       } else {
         const message = workerFailed ? 'Worker unavailable' : row.fit?.message || row.fit?.status || 'Waiting';
@@ -244,7 +253,7 @@ export function createTofMonitor(options = {}) {
     const nextContext = { ...context, generation: context.generation ?? basis?.generation ?? null,
                           since: context.since ?? null };
     const nextBasis = JSON.stringify([nextContext.generation, nextContext.since]);
-    const incoming = (rows || []).filter(row => row.key && row.hist?.fArray)
+    const incoming = (rows || []).filter(isBlackTofRow)
       .map(row => ({ key: row.key, copy: snapshot(row.hist) }));
     if ((basisKey !== null && nextBasis !== basisKey) ||
         incoming.some(row => changedEpoch(records.get(row.key)?.hist, row.copy))) clear();

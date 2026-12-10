@@ -192,55 +192,59 @@ assert.equal(await sourcePainter.executeCommand('Control/Other'), 'source-origin
 console.log('test_browser_reset: source canvas and nested hierarchy checks passed');
 
 await painter.executeCommand('Control/ClearBrowserReset');
-Object.assign(selected, {
+Object.assign(hist, {
   fArray: [0, 2, 5, 3, 0], fEntries: 10, fTsumw: 10, fTsumw2: 10,
   fTsumwx: 16, fTsumwx2: 30.5, fXaxis: { fNbins: 3, fXmin: 0, fXmax: 3, fXbins: [] }
 });
 const clearsBefore = tofClears.length;
 await painter.executeCommand('Control/ResetBrowser');
 assert.equal(tofClears.length, clearsBefore + 2);
-Object.assign(selected, {
+Object.assign(hist, {
   fArray: [0, 3, 6, 11, 0], fEntries: 20, fTsumw: 20, fTsumw2: 20,
   fTsumwx: 38, fTsumwx2: 83
 });
-await painter.getOnlineItem(selectedItem);
+await painter.getOnlineItem(histItem);
 let observed = tofObservations.at(-1);
 assert.equal(observed.rows.length, 1);
-assert.equal(observed.rows[0].key, selectedItem.path);
+assert.equal(observed.rows[0].key, histItem.path);
 assert.deepEqual(observed.rows[0].hist.fArray, [0, 1, 1, 8, 0]);
 assert.equal(observed.rows[0].hist.fTsumw, 10);
 assert.equal(observed.rows[0].hist.fTsumwx, 22);
 assert.equal(observed.rows[0].hist.fTsumwx2, 52.5);
 assert.ok(observed.basis.since);
-assert.deepEqual(selected.fArray, [0, 3, 6, 11, 0]);
-await painter.getOnlineItem(histItem);
-assert.equal(tofObservations.at(-1).rows.length, 0);
-await painter.executeCommand('Control/ClearBrowserReset');
+assert.deepEqual(hist.fArray, [0, 3, 6, 11, 0]);
 await painter.getOnlineItem(selectedItem);
+assert.equal(tofObservations.at(-1).rows.length, 0, 'Red histograms are not passed to statistics');
+await painter.executeCommand('Control/ClearBrowserReset');
+await painter.getOnlineItem(histItem);
 observed = tofObservations.at(-1);
 assert.equal(observed.rows[0].hist.fTsumw, 20);
 assert.equal(observed.rows[0].hist.fTsumwx, 38);
 assert.equal(observed.basis.since, null);
 await painter.executeCommand('Control/ResetBrowser');
-Object.assign(selected, {
+Object.assign(hist, {
   fArray: [0, 0, 1, 1, 0], fEntries: 2, fTsumw: 2, fTsumw2: 2,
   fTsumwx: 4, fTsumwx2: 8.5
 });
-await painter.getOnlineItem(selectedItem);
+await painter.getOnlineItem(histItem);
 observed = tofObservations.at(-1);
 assert.equal(observed.rows[0].hist.fTsumw, 2);
 assert.equal(observed.basis.since, null);
 assert.match(tofClears.at(-1), /contents changed/);
 await painter.executeCommand('Control/ResetBrowser');
 generation = 'fourth';
-await painter.getOnlineItem(selectedItem);
+await painter.getOnlineItem(histItem);
 assert.equal(tofObservations.at(-1).basis.generation, 'fourth');
 assert.equal(tofObservations.at(-1).basis.since, null);
 assert.match(tofClears.at(-1), /analyzer was reset/);
 await sourcePainter.executeCommand('Control/ClearBrowserReset');
 await sourcePainter.getOnlineItem(sourceItem);
 observed = tofObservations.at(-1);
-assert.equal(observed.rows.length, 1);
-assert.equal(observed.rows[0].key, rawSelectedItem.path);
-assert.equal(observed.rows[0].hist.fEntries, rawSelected.fEntries);
+assert.equal(observed.rows.length, 2);
+const observedSources = new Map(observed.rows.map(row => [row.key, row.hist]));
+assert.equal(observedSources.get(rawItem.path).fEntries, raw.fEntries);
+assert.equal(observedSources.get(otherRawItem.path).fEntries, otherRaw.fEntries);
+assert.equal(observedSources.has(rawSelectedItem.path), false);
+for (const observation of tofObservations)
+  assert.ok(observation.rows.every(row => !row.key.endsWith('_t1')), 'Red histograms never enter statistics');
 console.log('test_browser_reset: TOF statistics use the displayed distribution and canonical sources');

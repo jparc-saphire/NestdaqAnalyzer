@@ -115,8 +115,8 @@ function visitCanvasHistograms(hp, item, canvas, callback) {
   }
 }
 
-function isRedTof(key) {
-  return /\/leading_minus_(?:sc[12]|mrpc[012])_pair\/ch[0-9]+_t1$/.test(key);
+function isBlackTof(key) {
+  return /\/leading_minus_(?:sc[12]|mrpc[012])_pair\/ch[0-9]+$/.test(key);
 }
 
 function baselineMatches(hist, base) {
@@ -139,8 +139,8 @@ proto.getOnlineItem = async function(item, itemname, option) {
   const histograms = new Map();
   if (canvas) visitCanvasHistograms(this, item, obj, (hist, key) => histograms.set(key, hist));
   else histograms.set(this.itemFullName(item), obj);
-  const hasRedTof = Array.from(histograms.keys()).some(isRedTof);
-  const generation = state.baselines.size || hasRedTof ? await currentGeneration(this) : null;
+  const hasBlackTof = Array.from(histograms.keys()).some(isBlackTof);
+  const generation = state.baselines.size || hasBlackTof ? await currentGeneration(this) : null;
   if (state.baselines.size && generation !== null && generation !== state.generation)
     clearBaselines('Browser reset cleared: the analyzer was reset or restarted');
   for (const [key, hist] of histograms) {
@@ -157,7 +157,7 @@ proto.getOnlineItem = async function(item, itemname, option) {
   if (!state.resetting) {
     const rows = [];
     for (const [key, hist] of histograms)
-      if (isRedTof(key)) rows.push({ key, hist });
+      if (isBlackTof(key)) rows.push({ key, hist });
     tofMonitor.observe(this, item, rows, { generation, since: state.since });
   }
   return obj;

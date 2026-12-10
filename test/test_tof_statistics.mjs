@@ -78,35 +78,77 @@ result = histogramMoments(offset);
 near(result.mean, 1e12 + 1);
 near(result.stddev, 0.5);
 
-const peak = generated(edges, x => 5 + gaussian(x, 4.2, 3.4, 180));
+const inFitRange = (hist, i) => {
+  const axis = hist.fXaxis, boundaries = axis.fXbins;
+  const center = boundaries[i - 1] + (boundaries[i] - boundaries[i - 1]) / 2;
+  return center >= -15 && center <= 0;
+};
+const fitCounts = hist => hist.fArray.slice(1, -1).reduce((sum, count, i) => sum + (inFitRange(hist, i + 1) ? count : 0), 0);
+const peak = generated(edges, x => 5 + gaussian(x, -7.2, 2.4, 180));
 const before = structuredClone(peak);
-result = fitGaussianPeak(peak);
-assert.equal(result.status, 'ok', result.message);
-near(result.mean, 4.2, 0.03);
-near(result.sigma, 3.4, 0.04);
-near(result.background, 5, 0.15);
-assert.ok(result.rangeLow < result.mean - 2.5 * result.sigma);
-assert.ok(result.rangeHigh > result.mean + 2.5 * result.sigma);
-assert.ok(result.chi2 >= 0 && result.ndf >= 5 && result.iterations > 0);
+const fitted = fitGaussianPeak(peak);
+assert.equal(fitted.status, 'ok', fitted.message);
+near(fitted.mean, -7.2, 0.03);
+near(fitted.sigma, 2.4, 0.04);
+near(fitted.background, 5, 0.2);
+assert.equal(fitted.rangeLow, -15);
+assert.equal(fitted.rangeHigh, 0);
+assert.equal(fitted.entries, fitCounts(peak));
+assert.equal(fitted.ndf, 11);
+assert.ok(fitted.chi2 >= 0 && fitted.iterations > 0);
 assert.deepEqual(peak, before);
-const pure = fitGaussianPeak(generated(edges, x => gaussian(x, -3.4, 2.1, 150)));
+
+const outside = structuredClone(peak);
+for (let i = 1; i <= outside.fXaxis.fNbins; ++i) if (!inFitRange(outside, i)) outside.fArray[i] = 1e12 + i;
+outside.fArray[0] = outside.fArray[outside.fArray.length - 1] = 1e15;
+Object.assign(outside, { fEntries: 1e15, fTsumw: 1e15, fTsumwx: 1e20, fTsumwx2: 1e25 });
+assert.deepEqual(fitGaussianPeak(outside), fitted);
+assert.ok(histogramMoments(outside).entries > histogramMoments(peak).entries);
+const invalidOutside = structuredClone(outside);
+for (let i = 1; i <= invalidOutside.fXaxis.fNbins; ++i)
+  if (!inFitRange(invalidOutside, i)) invalidOutside.fArray[i] = [Number.NaN, Infinity, -1][i % 3];
+assert.deepEqual(fitGaussianPeak(invalidOutside), fitted);
+const zoomed = structuredClone(outside);
+Object.assign(zoomed.fXaxis, { fBits: 1 << 11, fFirst: 51, fLast: 100 });
+assert.deepEqual(fitGaussianPeak(zoomed), fitted);
+assert.equal(histogramMoments(zoomed).source, 'bins');
+
+const pure = fitGaussianPeak(generated(edges, x => gaussian(x, -7.4, 2.1, 150)));
 assert.equal(pure.status, 'ok', pure.message);
-near(pure.mean, -3.4, 0.03);
+near(pure.mean, -7.4, 0.03);
 near(pure.sigma, 2.1, 0.04);
+for (const [mean, sigma] of [[-14, 2], [-1, 2.5]]) {
+  result = fitGaussianPeak(generated(edges, x => 5 + gaussian(x, mean, sigma, 180)));
+  assert.equal(result.status, 'ok', result.message);
+  near(result.mean, mean, 0.05);
+  near(result.sigma, sigma, 0.05);
+  assert.equal(result.rangeLow, -15);
+  assert.equal(result.rangeHigh, 0);
+}
+const endpointEdges = Array.from({ length: 42 }, (_, i) => i - 25.5);
+for (const mean of [-14.7, -0.3]) {
+  const endpoints = generated(endpointEdges, x => 5 + gaussian(x, mean, 1.8, 180));
+  result = fitGaussianPeak(endpoints);
+  assert.equal(result.status, 'ok', result.message);
+  assert.equal(result.entries, fitCounts(endpoints));
+  assert.equal(result.ndf, 12);
+  near(result.mean, mean, 0.04);
+  near(result.sigma, 1.8, 0.04);
+  assert.equal(result.rangeLow, -15);
+  assert.equal(result.rangeHigh, 0);
+}
 const variable = [-40];
 while (variable.at(-1) < 40) variable.push(Math.min(40, variable.at(-1) + (variable.length % 3 === 0 ? 1.5 : 0.75)));
-const typed = generated(variable, x => 4 + gaussian(x, 2.4, 3.1, 180));
+const typed = generated(variable, x => 4 + gaussian(x, -7.6, 1.7, 180));
 typed.fArray = new Float64Array(typed.fArray);
 typed.fXaxis.fXbins = new Float64Array(variable);
 result = fitGaussianPeak(typed);
 assert.equal(result.status, 'ok', result.message);
-near(result.mean, 2.4, 0.04);
-near(result.sigma, 3.1, 0.04);
+near(result.mean, -7.6, 0.04);
+near(result.sigma, 1.7, 0.04);
+assert.equal(result.entries, fitCounts(typed));
 assert.ok(typed.fArray.buffer.byteLength > 0);
 failed(fitGaussianPeak(generated(variable, () => 20, value => value)));
-const coarse = [...Array.from({ length: 41 }, (_, i) => i - 50), 10,
-  ...Array.from({ length: 40 }, (_, i) => 11 + i)];
-failed(fitGaussianPeak(generated(coarse, x => 2 + gaussian(x, 0, 1, 1000))));
 
 let seed = 1729;
 const random = () => {
@@ -118,26 +160,15 @@ const poisson = mean => {
   do { product *= random(); ++count; } while (product > Math.exp(-mean));
   return count - 1;
 };
-result = fitGaussianPeak(generated(edges, x => 5 + gaussian(x, -1.5, 3.2, 180), poisson));
+result = fitGaussianPeak(generated(edges, x => 5 + gaussian(x, -7.5, 2.2, 180), poisson));
 assert.equal(result.status, 'ok', result.message);
-near(result.mean, -1.5, 0.25);
-near(result.sigma, 3.2, 0.25);
+near(result.mean, -7.5, 0.25);
+near(result.sigma, 2.2, 0.25);
 assert.ok(result.chi2 / result.ndf < 3);
 failed(fitGaussianPeak(generated(edges, () => 20, poisson)));
-
-const dominant = fitGaussianPeak(generated(edges, x => 3 + gaussian(x, -15, 2, 150) + gaussian(x, 20, 3, 50)));
-assert.equal(dominant.status, 'ok', dominant.message);
-near(dominant.mean, -15, 0.04);
-near(dominant.sigma, 2, 0.04);
-assert.ok(dominant.rangeHigh < 20);
-const ambiguous = fitGaussianPeak(generated(edges, x => 3 + gaussian(x, -15, 2, 150) + gaussian(x, 20, 2, 150)));
+const ambiguous = fitGaussianPeak(generated(edges, x => 3 + gaussian(x, -11.5, 0.8, 300) + gaussian(x, -3.5, 0.8, 300)));
 assert.equal(ambiguous.status, 'ambiguous_peak');
 failed(ambiguous);
-const cropped = structuredClone(peak);
-Object.assign(cropped.fXaxis, { fBits: 1 << 11, fFirst: 51, fLast: 100 });
-failed(fitGaussianPeak(cropped));
-failed(fitGaussianPeak(generated(edges, x => 3 + gaussian(x, -49, 2, 150))));
-failed(fitGaussianPeak(generated(edges, x => gaussian(x, 0, 100, 150))));
 
 const empty = generated(edges, () => 0);
 assert.equal(fitGaussianPeak(empty).status, 'empty');
@@ -150,47 +181,46 @@ assert.equal(emptyMoments.rangeHigh, 50);
 assert.equal('mean' in emptyMoments, false);
 assert.equal('stddev' in emptyMoments, false);
 const low = structuredClone(empty);
-low.fArray[50] = 49;
+low.fArray[43] = 49;
+for (let i = 1; i <= low.fXaxis.fNbins; ++i) if (!inFitRange(low, i)) low.fArray[i] = 1e12;
 assert.equal(fitGaussianPeak(low).status, 'low_statistics');
+low.fArray[43] = 0;
+assert.equal(fitGaussianPeak(low).status, 'empty');
+const coarse = generated(Array.from({ length: 51 }, (_, i) => 2 * i - 50), x => 5 + gaussian(x, -7, 2, 180));
+assert.equal(fitGaussianPeak(coarse).status, 'insufficient_bins');
 failed(fitGaussianPeak(generated(edges, () => 10)));
-failed(fitGaussianPeak(generated(edges, x => 1000 + gaussian(x, 0, 3, 10))));
+failed(fitGaussianPeak(generated(edges, x => 1000 + gaussian(x, -7, 2, 10))));
 for (const value of [Number.NaN, Infinity, -1]) {
   const bad = structuredClone(peak);
-  bad.fArray[50] = value;
+  bad.fArray[43] = value;
   assert.equal(fitGaussianPeak(bad).status, 'invalid');
   assert.equal(histogramMoments(bad).status, 'invalid');
   failed(fitGaussianPeak(bad));
 }
 const badAxis = structuredClone(peak);
-badAxis.fXaxis.fXbins[50] = badAxis.fXaxis.fXbins[49];
+badAxis.fXaxis.fXbins[43] = badAxis.fXaxis.fXbins[42];
 assert.equal(fitGaussianPeak(badAxis).status, 'invalid');
 assert.equal(histogramMoments({ ...peak, _typename: 'TH2D' }).status, 'invalid');
 assert.equal(fitGaussianPeak({}).status, 'invalid');
-const tiny = generated(Array.from({ length: 32 }, (_, i) => i), x => gaussian(x, 15.5, 0.6, 190));
-tiny.fXaxis.fXbins = tiny.fXaxis.fXbins.map(x => x * 1e-306);
-tiny.fXaxis.fXmax *= 1e-306;
-failed(fitGaussianPeak(tiny));
 
-const old = generated(edges, x => 3 + gaussian(x, -12, 2, 600));
-const total = structuredClone(peak);
+const old = generated(edges, x => 3 + gaussian(x, -12, 1.2, 600));
+const total = structuredClone(outside);
 for (let i = 0; i < total.fArray.length; ++i) total.fArray[i] += old.fArray[i];
 const resetSnapshot = structuredClone(total);
 for (let i = 0; i < resetSnapshot.fArray.length; ++i) resetSnapshot.fArray[i] -= old.fArray[i];
-result = fitGaussianPeak(resetSnapshot);
-assert.equal(result.status, 'ok');
-near(result.mean, 4.2, 0.03);
-near(result.sigma, 3.4, 0.04);
+Object.assign(resetSnapshot.fXaxis, { fBits: 1 << 11, fFirst: 51, fLast: 100 });
+assert.deepEqual(fitGaussianPeak(resetSnapshot), fitted);
 
 class WorkerScope {}
 const worker = new WorkerScope();
 const messages = [];
 worker.postMessage = message => messages.push(message);
 vm.runInNewContext(script.replace(/^export /gm, ''), { WorkerGlobalScope: WorkerScope, self: worker });
-worker.onmessage({ data: { id: 17, hist: peak } });
+worker.onmessage({ data: { id: 17, hist: resetSnapshot } });
 assert.equal(messages[0].id, 17);
-assert.equal(messages[0].result.status, 'ok');
+assert.deepEqual(JSON.parse(JSON.stringify(messages[0].result)), fitted);
 worker.onmessage({ data: { id: 18, hist: { get fXaxis() { throw new Error('bad snapshot'); } } } });
 assert.equal(messages[1].id, 18);
 assert.equal(messages[1].result.status, 'failed');
 failed(messages[1].result);
-console.log('test_tof_statistics: moments, peak fit, reset snapshots and worker checks passed');
+console.log('test_tof_statistics: moments, fixed range fit, reset snapshots and worker checks passed');

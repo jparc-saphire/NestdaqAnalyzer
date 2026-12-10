@@ -125,33 +125,38 @@ program is reset or started again (every start and every Reset gives the histogr
 browser is done by a small script that the program serves to the page (`nda/browser-reset.mjs`, JSROOT 7); the server stays
 read-only and executes no other commands or object methods. A histogram that shows a current value instead of counts must be marked with `HistRegistry::MarkInstant` when it is booked. The page answers while `--follow` waits for new data.
 
-### Red TOF statistics
+### Black TOF statistics
 
-When a displayed histogram or canvas contains a red T1-selected TOF histogram,
+When a displayed histogram or canvas contains a black TOF histogram named `chNN`,
 the browser shows its statistics in a separate panel beside the drawing. This
 applies to the `leading_minus_sc1_pair`, `leading_minus_sc2_pair` and
 `leading_minus_mrpc0_pair` through `leading_minus_mrpc2_pair` distributions,
-including their shared summary canvases under `DAQ/analysis`. Each red histogram
-in a visible canvas has its own row. ToT and `t1_minus_leading` are not included.
+including their shared summary canvases under `DAQ/analysis`. Each black source
+histogram in a visible canvas has its own row. ToT and `t1_minus_leading` are not included.
+Red `chNN_t1` histograms are not read or used for statistics or fitting. Their existing
+overlays and browser Reset behavior are retained. A view containing only a red histogram
+has no statistics panel or fit request.
 
 Mean and population standard deviation update with the histogram refresh. They
-describe the entire regular-bin distribution, excluding underflow and overflow.
-The browser uses the ROOT fill sums when they agree with the regular-bin counts;
-otherwise it uses the bin centers. These moments include background and are
-different from the mean and sigma of a fitted peak.
+use the full regular-bin distribution, excluding underflow and overflow, rather
+than restricting the moments to the fit interval. The browser uses the ROOT fill
+sums when they agree with the regular-bin counts; otherwise it uses the bin centers.
+These moments include background and can differ from the fitted peak mean and sigma.
 
-A module Web Worker fits the strongest resolved peak with a Gaussian plus a
-constant background when it is first displayed, then at most once every 30 seconds
-while visible and receiving new data. The panel shows the Gaussian mean, sigma,
-fit range and data timestamp. An automatic range surrounds the peak. Empty or
-low-statistics histograms, comparable multiple peaks, unresolved or truncated
-peaks and unsuccessful fits show a status instead of Gaussian values. The worker
-does not run in the DAQ processing loop and does not draw fit text on the plot.
+A module Web Worker fits a Gaussian plus a constant background in the fixed
+-15 to 0 ns interval when the black histogram is first displayed, then at most once
+every 30 seconds while visible and receiving new data. The fit interval is not
+selected automatically from the peak. Bins whose centers lie in -15 to 0 ns enter
+the fit with their full counts and bin integrals; axis zoom does not change this interval.
+The panel shows the Gaussian mean, sigma, fixed fit range and data timestamp. Empty
+or low-statistics fit intervals, unresolved peaks, incompatible shapes and unsuccessful
+fits show a status instead of Gaussian values.
+The worker does not run in the DAQ processing loop and does not draw fit text on the plot.
 
 The browser caches fits by source histogram, so opening an analysis summary and
 its original channel view shares the same fit. Browser Reset discards this cache
 and both moments and fits then use the same baseline-subtracted counts and fill
-sums as the displayed red histogram. Undo browser reset, program Reset and a new
+sums as the displayed black histogram. Undo browser reset, program Reset and a new
 run also discard old fits. A newly opened or reloaded page starts a new browser
 cache and displays cumulative data. These statistics do not change histogram
 contents, saved ROOT files or the analysis selection.

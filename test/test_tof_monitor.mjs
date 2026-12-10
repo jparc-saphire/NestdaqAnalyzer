@@ -43,7 +43,8 @@ class FakeWorker {
 const mathSource = readFileSync(new URL('../core/monitor/TofStatisticsScript.cc', import.meta.url), 'utf8');
 const mathScript = mathSource.split('R\"JS(')[1].split(')JS\"')[0];
 const { histogramMoments } = await import('data:text/javascript;base64,' + Buffer.from(mathScript).toString('base64'));
-const context = { histogramMoments, Date, URL, console };
+let momentCalls = 0;
+const context = { histogramMoments: hist => { ++momentCalls; return histogramMoments(hist); }, Date, URL, console };
 vm.createContext(context);
 vm.runInContext(script, context);
 const { createTofMonitor } = context;
@@ -64,10 +65,10 @@ const monitor = createTofMonitor({ document: doc, now: () => time,
   workerFactory: () => { const worker = new FakeWorker(); workers.push(worker); return worker; },
   setInterval: callback => { interval = callback; return 1; }, clearInterval: () => { stopped = true; }
 });
-const key = 'root/server/Channels/192.0.2.16/leading_minus_mrpc0_pair/ch01_t1';
+const key = 'root/server/Channels/192.0.2.16/leading_minus_mrpc0_pair/ch01';
 const alias = { path: 'root/server/DAQ/analysis/REFC/leading_minus_mrpc_pair/leading_minus_mrpc0_pair/REFC0' };
 const individual = { path: key };
-const hist = (entries, mean = 10) => ({ _typename: 'TH1D', fName: 'ch01_t1', fTitle: 'REFC0;TOF;Entries',
+const hist = (entries, mean = 10) => ({ _typename: 'TH1D', fName: 'ch01', fTitle: 'REFC0;TOF;Entries',
   fArray: [0, entries, 0], fXaxis: { fNbins: 1, fXmin: 0, fXmax: 20, fXbins: [] },
   fEntries: entries, fTsumw: entries, fTsumw2: entries, fTsumwx: entries * mean,
   fTsumwx2: entries * (mean * mean + 4), nonCloneable: () => {}
@@ -84,12 +85,15 @@ assert.equal(host.children.length, 2, 'Statistics are a sibling of the drawing a
 assert.equal(drawing.children.length, 0, 'The plot DOM remains untouched');
 assert.match(drawing.style.getPropertyValue('right'), /calc/);
 assert.match(allText(host), /Mean: 10.000 ns/);
+assert.match(allText(host), /Black TOF statistics/);
+assert.doesNotMatch(allText(host), /Red TOF statistics/);
+assert.match(allText(host), /Fit range: -15.000 to 0.000 ns/);
 const firstJob = workers[0].jobs[0];
 assert.equal(firstJob.hist.nonCloneable, undefined, 'Only histogram data is sent to the worker');
-workers[0].reply(firstJob, { status: 'ok', mean: 9.8, sigma: 1.8, rangeLow: 2, rangeHigh: 18 });
+workers[0].reply(firstJob, { status: 'ok', mean: 9.8, sigma: 1.8, rangeLow: -15, rangeHigh: 0 });
 assert.match(allText(host), /Gaussian mean: 9.800 ns/);
 assert.match(allText(host), /Gaussian \+ constant fit/);
-assert.match(allText(host), /Fit range: 2.000 to 18.000 ns/);
+assert.match(allText(host), /Fit range: -15.000 to 0.000 ns/);
 time = 2000;
 monitor.observe(hp, alias, [{ key, hist: hist(110, 11) }], basis);
 monitor.observe(hp, { path: 'unrelated/hist' }, [], { generation: null, since: null });
@@ -135,6 +139,7 @@ assert.equal(workers[1].terminated, false, 'Late errors from an old worker canno
 const resetJob = workers[1].jobs[0];
 workers[1].reply(resetJob, { status: 'low_statistics', message: 'Not enough entries', mean: 123, sigma: 456 });
 assert.match(allText(host), /Not enough entries/);
+assert.match(allText(host), /Fit range: -15.000 to 0.000 ns/);
 assert.doesNotMatch(allText(host), /Gaussian mean: 123.000|Gaussian sigma: 456.000/);
 monitor.observe(hp, alias, [{ key, hist: hist(7, 4) }], { generation: 'second', since: null });
 assert.equal(workers[1].terminated, true, 'A server generation change invalidates local results');
@@ -179,6 +184,7 @@ const unavailable = createTofMonitor({ document: doc, now: () => time,
 unavailable.observe(hp, alias, [{ key, hist: hist(200) }], basis);
 assert.match(allText(host), /Mean: 10.000 ns/);
 assert.match(allText(host), /Gaussian fit: Worker unavailable/);
+assert.match(allText(host), /Fit range: -15.000 to 0.000 ns/);
 unavailable.dispose();
 
 const axisWorkers = [];
@@ -186,7 +192,7 @@ const axisMonitor = createTofMonitor({ document: doc, now: () => time,
   workerFactory: () => { const worker = new FakeWorker(); axisWorkers.push(worker); return worker; },
   setInterval: () => 1, clearInterval: () => {}
 });
-const variable = { _typename: 'TH1D', fName: 'ch01_t1', fTitle: 'Variable bins',
+const variable = { _typename: 'TH1D', fName: 'ch01', fTitle: 'Variable bins',
   fArray: { arr: new Float64Array([0, 2, 3, 5, 0]) },
   fXaxis: { fNbins: 3, fXmin: 0, fXmax: 6, fXbins: { fArray: new Float64Array([0, 1, 3, 6]) } }
 };
@@ -213,4 +219,39 @@ assert.match(allText(host), /Mean: 4.500 ns/);
 assert.match(allText(host), /Entries: 5/);
 assert.deepEqual(axisWorkers[2].jobs[0].hist.fXaxis.fXbins, [0, 1, 3, 6]);
 axisMonitor.dispose();
+
+const guardedWorkers = [];
+const guarded = createTofMonitor({ document: doc, now: () => time,
+  workerFactory: () => { const worker = new FakeWorker(); guardedWorkers.push(worker); return worker; },
+  setInterval: () => 1, clearInterval: () => {}
+});
+const redKey = key + '_t1';
+const redHist = { _typename: 'TH1D', fName: 'ch01_t1',
+  get fArray() { assert.fail('Red histogram bins must not be read'); },
+  get fXaxis() { assert.fail('Red histogram axes must not be read'); }
+};
+const rejected = [
+  { key: redKey, hist: redHist },
+  { key, hist: redHist },
+  { key: redKey, get hist() { assert.fail('Red source payloads must not be read'); } },
+  { key: key.replace('leading_minus_mrpc0_pair', 'tot_channels'), hist: redHist }
+];
+const callsBeforeRed = momentCalls;
+guarded.observe(hp, alias, rejected, basis);
+assert.equal(momentCalls, callsBeforeRed, 'Red rows never reach histogramMoments');
+assert.equal(guardedWorkers.length, 0, 'Red rows never create a fit worker');
+assert.equal(host.children.length, 1, 'Red rows do not produce a statistics panel');
+guarded.observe(hp, alias, [...rejected, { key, hist: hist(50) }], basis);
+assert.equal(momentCalls, callsBeforeRed + 1, 'Only the black row is evaluated');
+assert.equal(guardedWorkers.length, 1);
+assert.equal(guardedWorkers[0].jobs.length, 1);
+assert.equal(guardedWorkers[0].jobs[0].hist.fName, 'ch01');
+const redItem = { path: redKey };
+visibleNames = [redItem.path];
+time += 30000;
+guarded.observe(hp, redItem, rejected, basis);
+assert.equal(momentCalls, callsBeforeRed + 1);
+assert.equal(guardedWorkers[0].jobs.length, 1, 'Opening a red histogram cannot enqueue a fit');
+assert.equal(host.children.length, 1);
+guarded.dispose();
 console.log('test_tof_monitor: visibility, shared cache, fit interval, reset, stale jobs and worker failure passed');

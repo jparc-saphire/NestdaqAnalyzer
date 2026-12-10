@@ -7,6 +7,8 @@ const char* TofStatisticsScript() {
 const MIN_COUNTS = 50;
 const MIN_SIGNAL = 30;
 const MIN_SIGNIFICANCE = 5;
+const FIT_RANGE_LOW = -15;
+const FIT_RANGE_HIGH = 0;
 
 function failure(status, message) { return { status, message }; }
 
@@ -17,7 +19,7 @@ function arrayOf(value) {
   return null;
 }
 
-function binsOf(hist) {
+function binsOf(hist, fitRange = null) {
   if (!hist || (hist._typename && !/^TH1/.test(hist._typename)))
     return failure('invalid', 'A one dimensional histogram is required');
   const axis = hist.fXaxis, values = arrayOf(hist.fArray);
@@ -37,16 +39,18 @@ function binsOf(hist) {
   for (let i = 0; i <= n; ++i)
     if (!Number.isFinite(edges[i]) || (i && edges[i] <= edges[i - 1]))
       return failure('invalid', 'Bin edges must be finite and increasing');
-  const ranged = !!((axis.fBits || 0) & AXIS_RANGE);
+  const ranged = !fitRange && !!((axis.fBits || 0) & AXIS_RANGE);
   const first = ranged ? Math.max(1, Number.isInteger(axis.fFirst) ? axis.fFirst : 1) : 1;
   const last = ranged ? Math.min(n, Number.isInteger(axis.fLast) ? axis.fLast : n) : n;
   if (first > last || first > n || last < 1) return failure('invalid', 'The axis range contains no regular bins');
   const bins = [];
   let sumw = 0, mean = 0, m2 = 0;
   for (let i = first; i <= last; ++i) {
+    const lo = edges[i - 1], hi = edges[i], x = lo + (hi - lo) / 2;
+    if (fitRange && (x < fitRange[0] || x > fitRange[1])) continue;
     const raw = values[i];
     if (!Number.isFinite(raw) || raw < -1e-9) return failure('invalid', 'Bin counts must be finite and nonnegative');
-    const y = Math.max(0, raw), lo = edges[i - 1], hi = edges[i], x = lo + (hi - lo) / 2;
+    const y = Math.max(0, raw);
     bins.push({ lo, hi, x, width: hi - lo, y });
     if (y) {
       const next = sumw + y, delta = x - mean;
@@ -58,7 +62,7 @@ function binsOf(hist) {
   if (!Number.isFinite(sumw) || !Number.isFinite(mean) || !Number.isFinite(m2))
     return failure('invalid', 'Histogram moments overflowed');
   return { status: 'ok', bins, sumw, mean, variance: sumw ? Math.max(0, m2 / sumw) : 0,
-    ranged, rangeLow: edges[first - 1], rangeHigh: edges[last] };
+    ranged, rangeLow: fitRange ? fitRange[0] : edges[first - 1], rangeHigh: fitRange ? fitRange[1] : edges[last] };
 }
 
 export function histogramMoments(hist) {
@@ -186,12 +190,12 @@ function optimize(bins, initial, bounds) {
 }
 
 export function fitGaussianPeak(hist) {
-  const data = binsOf(hist);
+  const data = binsOf(hist, [FIT_RANGE_LOW, FIT_RANGE_HIGH]);
   if (data.status !== 'ok') return data;
-  if (!data.sumw) return failure('empty', 'No entries in regular bins');
-  if (data.sumw < MIN_COUNTS) return failure('low_statistics', 'At least 50 counts are required');
+  if (!data.sumw) return failure('empty', 'No entries in the fixed fit range');
+  if (data.sumw < MIN_COUNTS) return failure('low_statistics', 'At least 50 counts are required in the fixed fit range');
   const bins = data.bins;
-  if (bins.length < 9) return failure('insufficient_bins', 'At least nine regular bins are required');
+  if (bins.length < 9) return failure('insufficient_bins', 'At least nine bins are required in the fixed fit range');
   const density = bins.map(bin => bin.y / bin.width);
   const smooth = bins.map((bin, i) => {
     let sum = 0, width = 0;
@@ -218,23 +222,25 @@ export function fitGaussianPeak(hist) {
   let left = peak, right = peak;
   while (left > 0 && smooth[left] > half) --left;
   while (right < bins.length - 1 && smooth[right] > half) ++right;
-  if (left === peak || right === peak || smooth[left] > half || smooth[right] > half)
-    return failure('edge_peak', 'Peak is not contained in the displayed range');
   const crossing = (a, b) => bins[a].x + (bins[b].x - bins[a].x) * (half - smooth[a]) / (smooth[b] - smooth[a]);
   const medianWidth = quantile(bins.map(bin => bin.width), 0.5);
-  const width = (crossing(right - 1, right) - crossing(left, left + 1)) / 2.354820045;
+  const halfWidths = [];
+  if (left < peak && smooth[left] <= half) halfWidths.push(bins[peak].x - crossing(left, left + 1));
+  if (right > peak && smooth[right] <= half) halfWidths.push(crossing(right - 1, right) - bins[peak].x);
+  const width = halfWidths.length ? halfWidths.reduce((sum, value) => sum + value, 0) / (halfWidths.length * 1.177410023) :
+    (FIT_RANGE_HIGH - FIT_RANGE_LOW) / 4;
   if (!Number.isFinite(width) || width <= 0) return failure('no_peak', 'Peak width is undefined');
   for (let i = 1; i < bins.length - 1; ++i)
     if (Math.abs(bins[i].x - bins[peak].x) > 2.5 * width && smooth[i] >= smooth[i - 1] && smooth[i] > smooth[i + 1] &&
         smooth[i] - background >= 0.8 * height)
       return failure('ambiguous_peak', 'More than one comparable peak is present');
-  const halfRange = Math.max(4 * width, 4.5 * medianWidth);
-  const roi = bins.filter(bin => Math.abs(bin.x - bins[peak].x) <= halfRange);
-  if (roi.length < 9) return failure('insufficient_bins', 'Peak fit range needs at least nine bins');
+  // Select complete bins by their centers and integrate over their full edges
+  const roi = bins;
   const origin = bins[peak].x, unit = medianWidth;
   const fitBins = roi.map(bin => ({ lo: (bin.lo - origin) / unit, hi: (bin.hi - origin) / unit,
     width: bin.width / unit, y: bin.y }));
-  const low = fitBins[0].lo, high = fitBins.at(-1).hi;
+  const low = Math.max(fitBins[0].lo, (FIT_RANGE_LOW - origin) / unit);
+  const high = Math.min(fitBins.at(-1).hi, (FIT_RANGE_HIGH - origin) / unit);
   const maxDensity = roi.reduce((maximum, bin) => Math.max(maximum, bin.y / bin.width), 0) * unit;
   const bounds = [[1e-9, Math.max(1, maxDensity * 20)], [low, high],
     [Math.log(0.5), Math.log((high - low) / 2)], [0, Math.max(1, maxDensity * 5)]];
@@ -248,12 +254,11 @@ export function fitGaussianPeak(hist) {
   const amplitude = best.p[0] / unit, backgroundDensity = best.p[3] / unit;
   if (![mean, sigma, amplitude, backgroundDensity, best.chi2, best.deviance, best.signal].every(Number.isFinite))
     return failure('failed', 'Fit parameters are not finite');
-  const rangeLow = roi[0].lo, rangeHigh = roi.at(-1).hi, ndf = roi.length - 4;
+  const rangeLow = FIT_RANGE_LOW, rangeHigh = FIT_RANGE_HIGH, ndf = roi.length - 4;
   const centerBin = roi.find(bin => mean >= bin.lo && mean < bin.hi);
   const resolution = Math.max(unit, centerBin?.width || unit);
-  if (sigma <= 0.505 * resolution ||
-      (mean - rangeLow) / sigma < 2.5 || (rangeHigh - mean) / sigma < 2.5)
-    return failure('edge_peak', 'Peak is unresolved or too close to the fit range edge');
+  if (sigma <= 0.505 * resolution)
+    return failure('edge_peak', 'Peak is unresolved at the histogram bin width');
   if (best.signal < MIN_SIGNAL || best.chi2 / ndf > 5)
     return failure('poor_fit', 'Peak does not support a single Gaussian with constant background');
   return { status: 'ok', mean, sigma, amplitude, background: backgroundDensity,
