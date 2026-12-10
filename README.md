@@ -125,6 +125,37 @@ program is reset or started again (every start and every Reset gives the histogr
 browser is done by a small script that the program serves to the page (`nda/browser-reset.mjs`, JSROOT 7); the server stays
 read-only and executes no other commands or object methods. A histogram that shows a current value instead of counts must be marked with `HistRegistry::MarkInstant` when it is booked. The page answers while `--follow` waits for new data.
 
+### Red TOF statistics
+
+When a displayed histogram or canvas contains a red T1-selected TOF histogram,
+the browser shows its statistics in a separate panel beside the drawing. This
+applies to the `leading_minus_sc1_pair`, `leading_minus_sc2_pair` and
+`leading_minus_mrpc0_pair` through `leading_minus_mrpc2_pair` distributions,
+including their shared summary canvases under `DAQ/analysis`. Each red histogram
+in a visible canvas has its own row. ToT and `t1_minus_leading` are not included.
+
+Mean and population standard deviation update with the histogram refresh. They
+describe the entire regular-bin distribution, excluding underflow and overflow.
+The browser uses the ROOT fill sums when they agree with the regular-bin counts;
+otherwise it uses the bin centers. These moments include background and are
+different from the mean and sigma of a fitted peak.
+
+A module Web Worker fits the strongest resolved peak with a Gaussian plus a
+constant background when it is first displayed, then at most once every 30 seconds
+while visible and receiving new data. The panel shows the Gaussian mean, sigma,
+fit range and data timestamp. An automatic range surrounds the peak. Empty or
+low-statistics histograms, comparable multiple peaks, unresolved or truncated
+peaks and unsuccessful fits show a status instead of Gaussian values. The worker
+does not run in the DAQ processing loop and does not draw fit text on the plot.
+
+The browser caches fits by source histogram, so opening an analysis summary and
+its original channel view shares the same fit. Browser Reset discards this cache
+and both moments and fits then use the same baseline-subtracted counts and fill
+sums as the displayed red histogram. Undo browser reset, program Reset and a new
+run also discard old fits. A newly opened or reloaded page starts a new browser
+cache and displays cumulative data. These statistics do not change histogram
+contents, saved ROOT files or the analysis selection.
+
 ### Developing next to a running DAQ
 
 `nda-replay` only reads the file, so several people can analyze the file of a running DAQ at the same time, each with a

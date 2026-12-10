@@ -1,4 +1,6 @@
 #include "monitor/ControlServer.hh"
+#include "monitor/TofMonitorScript.hh"
+#include "monitor/TofStatisticsScript.hh"
 
 #include <THttpCallArg.h>
 
@@ -74,13 +76,17 @@ bool ControlServer::TakeRestart() {
 
 void ControlServer::ProcessRequest(std::shared_ptr<THttpCallArg> arg) {
   // ProcessRequest runs in the thread that calls ProcessEvents (the program's loop), so plain flags are enough.
-  if (std::strcmp(arg->GetFileName(), "browser-reset.mjs") == 0) {
-    std::string dir = arg->GetPathName();
-    while (!dir.empty() && dir.front() == '/') dir.erase(0, 1);
-    while (!dir.empty() && dir.back() == '/') dir.pop_back();
-    if (dir == "nda") {
+  std::string scriptPath = arg->GetPathName();
+  while (!scriptPath.empty() && scriptPath.front() == '/') scriptPath.erase(0, 1);
+  while (!scriptPath.empty() && scriptPath.back() == '/') scriptPath.pop_back();
+  if (scriptPath == "nda") {
+    const char* script = nullptr;
+    if (std::strcmp(arg->GetFileName(), "browser-reset.mjs") == 0) script = BrowserResetScript();
+    else if (std::strcmp(arg->GetFileName(), "tof-monitor.mjs") == 0) script = TofMonitorScript();
+    else if (std::strcmp(arg->GetFileName(), "tof-statistics.mjs") == 0) script = TofStatisticsScript();
+    if (script) {
       arg->SetContentType("text/javascript");
-      arg->SetContent(BrowserResetScript());
+      arg->SetContent(script);
       return;
     }
   }

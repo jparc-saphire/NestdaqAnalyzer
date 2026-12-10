@@ -55,6 +55,14 @@ class FinalizingModule : public monitor::Module {
   bool finalized = false;
 };
 
+void TestBrowserModules() {
+  TestServer server;
+  CHECK(server.Request("/nda/browser-reset.mjs").find("createTofMonitor") != std::string::npos);
+  CHECK(server.Request("/nda/tof-monitor.mjs").find("createTofMonitor") != std::string::npos);
+  CHECK(server.Request("/nda/tof-statistics.mjs").find("fitGaussianPeak") != std::string::npos);
+  CHECK_EQ(server.Request("/Control/Fit/cmd.json"), std::string("false"));
+}
+
 void TestEndRunUpdate() {
   monitor::HistRegistry registry;
   monitor::Engine engine(registry, {});
@@ -147,6 +155,7 @@ void TestLazyCanvases() {
 
 int main() {
   gROOT->SetBatch(true);
+  TestBrowserModules();
   TestEndRunUpdate();
   TestLazyCanvases();
   if (gFailures) return 1;

@@ -9,10 +9,12 @@ namespace nda::monitor {
 const char* BrowserResetScript() {
   return R"JS(import { HierarchyPainter } from '../jsrootsys/modules/gui/HierarchyPainter.mjs';
 import { httpRequest } from '../jsrootsys/modules/core.mjs';
+import { createTofMonitor } from './tof-monitor.mjs';
 
 const GENERATION = 'Control/generation';
 const SUMS = ['fEntries', 'fTsumw', 'fTsumw2', 'fTsumwx', 'fTsumwx2', 'fTsumwy', 'fTsumwy2', 'fTsumwxy'];
-const state = { baselines: new Map(), generation: null, since: null, note: null };
+const state = { baselines: new Map(), generation: null, since: null, note: null, revision: 0, resetting: false };
+const tofMonitor = createTofMonitor();
 const proto = HierarchyPainter.prototype;
 const origGet = proto.getOnlineItem;
 const origExecute = proto.executeCommand;
@@ -36,6 +38,8 @@ function showNote() {
 }
 
 function clearBaselines(note) {
+  ++state.revision;
+  tofMonitor.clear(note || 'Cumulative distribution');
   state.baselines = new Map();
   state.generation = null;
   state.since = null;
@@ -68,6 +72,7 @@ function subtract(obj, base) {
     out[i] = a[i] - base.arr[i];
     if (out[i] < -1e-6)
       return null;  // the histogram holds less than at the browser reset
+    if (out[i] < 0) out[i] = 0;
   }
   obj.fArray = out;
   if (obj.fSumw2?.length && obj.fSumw2.length === base.sumw2?.length)
@@ -110,26 +115,52 @@ function visitCanvasHistograms(hp, item, canvas, callback) {
   }
 }
 
+function isRedTof(key) {
+  return /\/leading_minus_(?:sc[12]|mrpc[012])_pair\/ch[0-9]+_t1$/.test(key);
+}
+
+function baselineMatches(hist, base) {
+  if (hist.fArray.length !== base.arr.length) return false;
+  for (let i = 0; i < hist.fArray.length; ++i)
+    if (hist.fArray[i] - base.arr[i] < -1e-6) return false;
+  return true;
+}
+
 proto.getOnlineItem = async function(item, itemname, option) {
-  const obj = await origGet.call(this, item, itemname, option);
+  const revision = state.revision;
+  let obj = await origGet.call(this, item, itemname, option);
+  if (revision !== state.revision) obj = await origGet.call(this, item, itemname, option);
   const canvas = (item?._nda_canvas_same_folder || typeof item?._nda_canvas_histogram_folders === 'string') &&
                  obj?._typename === 'TCanvas';
-  if (!state.baselines.size || !item || item._nda_instant || (!isHist(obj) && !canvas))
+  if (!item || item._nda_instant || (!isHist(obj) && !canvas)) {
+    if (item && !state.resetting) tofMonitor.observe(this, item, [], { since: state.since });
     return obj;
-  if (await currentGeneration(this) !== state.generation) {
+  }
+  const histograms = new Map();
+  if (canvas) visitCanvasHistograms(this, item, obj, (hist, key) => histograms.set(key, hist));
+  else histograms.set(this.itemFullName(item), obj);
+  const hasRedTof = Array.from(histograms.keys()).some(isRedTof);
+  const generation = state.baselines.size || hasRedTof ? await currentGeneration(this) : null;
+  if (state.baselines.size && generation !== null && generation !== state.generation)
     clearBaselines('Browser reset cleared: the analyzer was reset or restarted');
-    return obj;
+  for (const [key, hist] of histograms) {
+    const base = state.baselines.get(key);
+    if (base && !baselineMatches(hist, base)) {
+      clearBaselines('Browser reset cleared: histogram contents changed');
+      break;
+    }
   }
-  const path = this.itemFullName(item);
-  if (canvas) {
-    visitCanvasHistograms(this, item, obj, (hist, key) => {
-      const base = state.baselines.get(key);
-      if (base) subtract(hist, base);
-    });
-    return obj;
+  for (const [key, hist] of histograms) {
+    const base = state.baselines.get(key);
+    if (base) subtract(hist, base);
   }
-  const base = state.baselines.get(path);
-  return base ? subtract(obj, base) || obj : obj;
+  if (!state.resetting) {
+    const rows = [];
+    for (const [key, hist] of histograms)
+      if (isRedTof(key)) rows.push({ key, hist });
+    tofMonitor.observe(this, item, rows, { generation, since: state.since });
+  }
+  return obj;
 };
 
 async function resetHere(hp) {
@@ -183,16 +214,24 @@ proto.executeCommand = async function(itemname, elem, ...rest) {
   };
   flash('yellow');
   try {
-    if (isReset)
+    if (isReset) {
+      state.resetting = true;
+      ++state.revision;
+      tofMonitor.clear('Browser reset in progress');
       await resetHere(this);
-    else
+      ++state.revision;
+      tofMonitor.clear('Since browser reset ' + state.since);
+    } else {
       clearBaselines(null);
+    }
     flash('green');
     return 'true';
   } catch (err) {
     clearBaselines(`Browser reset failed: ${err.message}`);
     flash('red');
     return 'false';
+  } finally {
+    state.resetting = false;
   }
 };
 )JS";

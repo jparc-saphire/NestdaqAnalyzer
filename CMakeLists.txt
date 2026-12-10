@@ -51,6 +51,8 @@ add_library(nda_monitor STATIC
   core/monitor/HistRegistry.cc
   core/monitor/ControlServer.cc
   core/monitor/BrowserResetScript.cc
+  core/monitor/TofStatisticsScript.cc
+  core/monitor/TofMonitorScript.cc
   core/monitor/Engine.cc
   core/modules/FemTable.cc
   core/modules/DaqHealthModule.cc
@@ -168,6 +170,8 @@ if(NDA_BUILD_TESTS)
   find_program(NDA_NODE_EXECUTABLE node)
   if(NDA_NODE_EXECUTABLE)
     add_test(NAME browser_reset COMMAND ${NDA_NODE_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/test/test_browser_reset.mjs")
+    add_test(NAME tof_statistics COMMAND ${NDA_NODE_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/test/test_tof_statistics.mjs")
+    add_test(NAME tof_monitor COMMAND ${NDA_NODE_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/test/test_tof_monitor.mjs")
   endif()
   if(Python3_FOUND)
     add_test(NAME analyzer_dev COMMAND ${Python3_EXECUTABLE} -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tools"

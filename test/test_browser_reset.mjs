@@ -28,10 +28,17 @@ class HierarchyPainter {
   }
   async executeCommand() { return 'original'; }
 }
+const tofObservations = [], tofClears = [];
+const createTofMonitor = () => ({
+  observe(hp, item, rows, basis) {
+    tofObservations.push({ path: hp.itemFullName(item), rows: JSON.parse(JSON.stringify(rows)), basis: { ...basis } });
+  },
+  clear(reason) { tofClears.push(reason); }
+});
 let now = 0;
 class Clock extends Date { static now() { return now += 1000; } }
 vm.runInNewContext(script, {
-  HierarchyPainter, Date: Clock,
+  HierarchyPainter, Date: Clock, createTofMonitor,
   httpRequest: async () => ({ fTitle: generation }),
   document: { getElementById: () => ({ style: {}, textContent: '' }) }
 });
@@ -136,7 +143,7 @@ class SourceHierarchyPainter {
   async executeCommand() { return 'source-original'; }
 }
 vm.runInNewContext(script, {
-  HierarchyPainter: SourceHierarchyPainter, Date: Clock,
+  HierarchyPainter: SourceHierarchyPainter, Date: Clock, createTofMonitor,
   httpRequest: async () => ({ fTitle: sourceGeneration }),
   document: { getElementById: () => ({ style: {}, textContent: '' }) }
 });
@@ -183,3 +190,57 @@ assert.equal(sourceHistograms(await sourcePainter.getOnlineItem(sourceItem))[0].
 assert.equal((await sourcePainter.getOnlineItem(rawItem)).fEntries, 2);
 assert.equal(await sourcePainter.executeCommand('Control/Other'), 'source-original');
 console.log('test_browser_reset: source canvas and nested hierarchy checks passed');
+
+await painter.executeCommand('Control/ClearBrowserReset');
+Object.assign(selected, {
+  fArray: [0, 2, 5, 3, 0], fEntries: 10, fTsumw: 10, fTsumw2: 10,
+  fTsumwx: 16, fTsumwx2: 30.5, fXaxis: { fNbins: 3, fXmin: 0, fXmax: 3, fXbins: [] }
+});
+const clearsBefore = tofClears.length;
+await painter.executeCommand('Control/ResetBrowser');
+assert.equal(tofClears.length, clearsBefore + 2);
+Object.assign(selected, {
+  fArray: [0, 3, 6, 11, 0], fEntries: 20, fTsumw: 20, fTsumw2: 20,
+  fTsumwx: 38, fTsumwx2: 83
+});
+await painter.getOnlineItem(selectedItem);
+let observed = tofObservations.at(-1);
+assert.equal(observed.rows.length, 1);
+assert.equal(observed.rows[0].key, selectedItem.path);
+assert.deepEqual(observed.rows[0].hist.fArray, [0, 1, 1, 8, 0]);
+assert.equal(observed.rows[0].hist.fTsumw, 10);
+assert.equal(observed.rows[0].hist.fTsumwx, 22);
+assert.equal(observed.rows[0].hist.fTsumwx2, 52.5);
+assert.ok(observed.basis.since);
+assert.deepEqual(selected.fArray, [0, 3, 6, 11, 0]);
+await painter.getOnlineItem(histItem);
+assert.equal(tofObservations.at(-1).rows.length, 0);
+await painter.executeCommand('Control/ClearBrowserReset');
+await painter.getOnlineItem(selectedItem);
+observed = tofObservations.at(-1);
+assert.equal(observed.rows[0].hist.fTsumw, 20);
+assert.equal(observed.rows[0].hist.fTsumwx, 38);
+assert.equal(observed.basis.since, null);
+await painter.executeCommand('Control/ResetBrowser');
+Object.assign(selected, {
+  fArray: [0, 0, 1, 1, 0], fEntries: 2, fTsumw: 2, fTsumw2: 2,
+  fTsumwx: 4, fTsumwx2: 8.5
+});
+await painter.getOnlineItem(selectedItem);
+observed = tofObservations.at(-1);
+assert.equal(observed.rows[0].hist.fTsumw, 2);
+assert.equal(observed.basis.since, null);
+assert.match(tofClears.at(-1), /contents changed/);
+await painter.executeCommand('Control/ResetBrowser');
+generation = 'fourth';
+await painter.getOnlineItem(selectedItem);
+assert.equal(tofObservations.at(-1).basis.generation, 'fourth');
+assert.equal(tofObservations.at(-1).basis.since, null);
+assert.match(tofClears.at(-1), /analyzer was reset/);
+await sourcePainter.executeCommand('Control/ClearBrowserReset');
+await sourcePainter.getOnlineItem(sourceItem);
+observed = tofObservations.at(-1);
+assert.equal(observed.rows.length, 1);
+assert.equal(observed.rows[0].key, rawSelectedItem.path);
+assert.equal(observed.rows[0].hist.fEntries, rawSelected.fEntries);
+console.log('test_browser_reset: TOF statistics use the displayed distribution and canonical sources');
