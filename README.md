@@ -383,16 +383,22 @@ DAQ/analysis/REFC/
 |-- leading_minus_sc_pair/
 |   |-- leading_minus_sc1_pair/
 |   `-- leading_minus_sc2_pair/
-`-- leading_minus_mrpc_pair/
-    |-- leading_minus_mrpc0_pair/
-    |-- leading_minus_mrpc1_pair/
-    `-- leading_minus_mrpc2_pair/
+|-- leading_minus_mrpc_pair/
+|   |-- leading_minus_mrpc0_pair/
+|   |-- leading_minus_mrpc1_pair/
+|   `-- leading_minus_mrpc2_pair/
+`-- mrpc_strip_multiplicity/
 ```
 
 The SC-reference, ToT and T1 timing leaves retain the `REFC_layer0_U`, `REFC_layer0_D`,
 `REFC_layer1_U` and `REFC_layer1_D` summaries for all mapped REFC channels, with eight pads per canvas
 and the three REFC segments in the first three pads.
 Each MRPC-reference leaf instead has one canvas named `REFC0`, `REFC1` or `REFC2`, matching its reference.
+The `mrpc_strip_multiplicity` group has the same three summaries, with channel histograms under
+`Channels/<IP>/mrpc_strip_multiplicity/chNN`. For each REFC leading hit the histogram records the number of
+MRPC pairs on each strip of the corresponding plate in the same time frame and black TOF window.
+The horizontal axis is the local strip ID from 0 to 7. The vertical axis includes zero for strips without
+a coincidence and puts multiplicities above 16 in overflow. The color scale counts REFC hits.
 Its two by two layout shows layer 0 U, layer 0 D, layer 1 U and layer 1 D in pads 1 through 4,
 respectively, using only the four channels of that REFC number.
 All summaries share the channel histogram objects, binning, selection and counts. The `Channels/<IP>`

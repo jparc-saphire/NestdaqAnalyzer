@@ -180,6 +180,7 @@ class E88Module : public monitor::Module {
     TH1D* time = nullptr;
     TH1D* t1Time = nullptr;
     TH1D* strip4Time = nullptr;
+    TH2D* stripMultiplicity = nullptr;
   };
   struct ClusterPair {
     double time = 0;
