@@ -232,6 +232,7 @@ const redHist = { _typename: 'TH1D', fName: 'ch01_t1',
 };
 const rejected = [
   { key: redKey, hist: redHist },
+  { key: key + '_strip4', get hist() { assert.fail('Blue source payloads must not be read'); } },
   { key, hist: redHist },
   { key: redKey, get hist() { assert.fail('Red source payloads must not be read'); } },
   { key: key.replace('leading_minus_mrpc0_pair', 'tot_channels'), hist: redHist }

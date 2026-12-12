@@ -115,6 +115,7 @@ class E88Module : public monitor::Module {
   const TH1D* T1LeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const;
   const TH1D* LeadingMinusMrpcPair(std::uint32_t fem, int channel, int mrpcGroup) const;
   const TH1D* T1LeadingMinusMrpcPair(std::uint32_t fem, int channel, int mrpcGroup) const;
+  const TH1D* Strip4LeadingMinusMrpcPair(std::uint32_t fem, int channel, int mrpcGroup) const;
   const TH1D* MrpcLeadingMinusScPair(std::uint32_t fem, int channel, int scModule) const {
     return LeadingMinusScPair(fem, channel, scModule);
   }
@@ -178,6 +179,7 @@ class E88Module : public monitor::Module {
     int group = 0;
     TH1D* time = nullptr;
     TH1D* t1Time = nullptr;
+    TH1D* strip4Time = nullptr;
   };
   struct ClusterPair {
     double time = 0;
@@ -252,7 +254,7 @@ class E88Module : public monitor::Module {
   std::vector<std::array<Hit, 2>> fOriginHits;
   std::vector<std::tuple<int, int, int>> fScCounterKeys;
   std::vector<int> fScCounterModules;
-  std::vector<int> fMrpcCounterGroups;
+  std::vector<int> fRefcMrpcCounterSegments;
   std::vector<std::uint32_t> fScSelectionFems;
   std::optional<ScAnalysisFrame> fPendingScAnalysis;
   std::vector<double> fScSelectionMrpcTail;

@@ -37,6 +37,8 @@ constexpr double kScSelectionTofMaxNs = 50;
 constexpr double kScSelectionDeadNs = 30;
 constexpr double kTightMrpcScMinNs = kScSelectionTofMinNs;
 constexpr double kTightMrpcScMaxNs = kScSelectionTofMaxNs;
+constexpr int kMrpcStripsPerGroup = 8;
+constexpr int kRefcMrpcStrip = 4;
 
 enum CounterBin {
   kBinT1 = 1,
@@ -145,7 +147,7 @@ void BookRefcMrpcCanvases(monitor::HistRegistry& registry, const E88Config& conf
   TVirtualPad::TContext context;
   const std::string leaf = "leading_minus_mrpc" + std::to_string(mrpcGroup) + "_pair";
   std::map<std::uint32_t, std::array<TH1*, 4>> groups;
-  std::map<TH1*, TH1*> overlayByHistogram;
+  std::multimap<TH1*, TH1*> overlaysByHistogram;
   std::map<TH1*, std::string> sourceFolders;
   for (const auto& [index, hist] : channels) {
     const auto& channel = config.channels.channels[index];
@@ -153,7 +155,7 @@ void BookRefcMrpcCanvases(monitor::HistRegistry& registry, const E88Config& conf
     groups[analysis ? std::uint32_t{0} : channel.femId][2 * plane.layer + channel.side] = hist;
     sourceFolders[hist] = "Channels/" + modules::FemLabel(channel.femId) + "/" + leaf;
     for (const auto& [overlayIndex, overlay] : overlays)
-      if (index == overlayIndex) overlayByHistogram[hist] = overlay;
+      if (index == overlayIndex) overlaysByHistogram.emplace(hist, overlay);
   }
   for (const auto& [fem, histograms] : groups) {
     const std::string folder = analysis ? "DAQ/analysis/REFC/leading_minus_mrpc_pair/" + leaf :
@@ -173,8 +175,9 @@ void BookRefcMrpcCanvases(monitor::HistRegistry& registry, const E88Config& conf
       hist->GetYaxis()->SetTitleOffset(2.0);
       hist->GetYaxis()->CenterTitle();
       hist->Draw("HIST");
-      const auto overlay = overlayByHistogram.find(hist);
-      if (overlay != overlayByHistogram.end()) overlay->second->Draw("HIST SAME");
+      const auto [first, last] = overlaysByHistogram.equal_range(hist);
+      for (auto overlay = first; overlay != last; ++overlay)
+        overlay->second->Draw("HIST SAME");
     }
     if (analysis) registry.SetCanvasHistogramFolders(canvas, sources);
   }
@@ -285,7 +288,7 @@ E88Module::E88Module(E88Config config) : fConfig(std::move(config)) {
   }
   fMatrixScClusters.assign(fNumScCounters, -1);
   fMatrixMrpcClusters.assign(fNumMrpcCounters, -1);
-  fMrpcCounterGroups.assign(fNumMrpcCounters, -1);
+  fRefcMrpcCounterSegments.assign(fNumMrpcCounters, -1);
   for (std::size_t i = 0; i < planes.size(); ++i) {
     const auto& p = planes[i];
     if (p.nSides != 2 || p.layer != 0) continue;
@@ -295,7 +298,7 @@ E88Module::E88Module(E88Config config) : fConfig(std::move(config)) {
     } else if (p.detector == "MRPC" && p.module == 0) {
       for (int seg = 0; seg < std::min(p.nSegments, 24); ++seg) {
         fMatrixMrpcClusters[fPlaneOffset[i] + seg] = seg / 2;
-        fMrpcCounterGroups[fPlaneOffset[i] + seg] = seg / 8;
+        fRefcMrpcCounterSegments[fPlaneOffset[i] + seg] = seg;
       }
     }
   }
@@ -356,15 +359,19 @@ void E88Module::Book(monitor::HistRegistry& r) {
   fChannelTot.assign(fConfig.channels.channels.size(), nullptr);
   fSelectedLeading.assign(fConfig.channels.channels.size(), nullptr);
   fSelectedTot.assign(fConfig.channels.channels.size(), nullptr);
-  auto bookSelected = [&](const std::string& folder, TH1D* hist) {
+  auto bookTimingOverlay = [&](const std::string& folder, TH1D* hist, const char* suffix, Color_t color) {
+    auto* overlay = r.Book1D(folder, std::string(hist->GetName()) + suffix, hist->GetTitle(), hist->GetNbinsX(),
+                             hist->GetXaxis()->GetXmin(), hist->GetXaxis()->GetXmax());
+    overlay->GetXaxis()->SetTitle(hist->GetXaxis()->GetTitle());
+    overlay->GetYaxis()->SetTitle(hist->GetYaxis()->GetTitle());
+    overlay->SetStats(false);
+    overlay->SetLineColor(color);
+    overlay->SetLineWidth(2);
+    return overlay;
+  };
+  auto bookSelected = [&](const std::string& folder, TH1D* hist, TH1D* strip4 = nullptr) {
     const std::string name = hist->GetName();
-    auto* selected = r.Book1D(folder, name + "_t1", hist->GetTitle(), hist->GetNbinsX(),
-                              hist->GetXaxis()->GetXmin(), hist->GetXaxis()->GetXmax());
-    selected->GetXaxis()->SetTitle(hist->GetXaxis()->GetTitle());
-    selected->GetYaxis()->SetTitle(hist->GetYaxis()->GetTitle());
-    selected->SetStats(false);
-    selected->SetLineColor(kRed);
-    selected->SetLineWidth(2);
+    auto* selected = bookTimingOverlay(folder, hist, "_t1", kRed);
     hist->SetStats(false);
     hist->SetLineColor(kBlack);
     hist->SetMinimum(0);
@@ -375,6 +382,7 @@ void E88Module::Book(monitor::HistRegistry& r) {
     canvas->SetBottomMargin(0.14);
     hist->Draw("HIST");
     selected->Draw("HIST SAME");
+    if (strip4) strip4->Draw("HIST SAME");
     return selected;
   };
   std::map<std::pair<std::uint32_t, int>, std::size_t> ordered;
@@ -582,9 +590,12 @@ void E88Module::Book(monitor::HistRegistry& r) {
     state.time = r.Book1D(folder, name, name + " " + channel.name + ";" + quantity + " [ns];combinations",
                           fMrpcMinusSc->GetNbinsX(), fMrpcMinusSc->GetXaxis()->GetXmin(),
                           fMrpcMinusSc->GetXaxis()->GetXmax());
-    state.t1Time = bookSelected(folder, state.time);
+    state.strip4Time = bookTimingOverlay(folder, state.time, "_strip4", kBlue);
+    state.strip4Time->SetLineStyle(2);
+    state.t1Time = bookSelected(folder, state.time, state.strip4Time);
     refcMrpcHistograms[state.group].emplace_back(state.mapIndex, state.time);
     refcMrpcOverlays[state.group].emplace_back(state.mapIndex, state.t1Time);
+    refcMrpcOverlays[state.group].emplace_back(state.mapIndex, state.strip4Time);
   }
   for (int group = 0; group < 3; ++group) {
     BookRefcMrpcCanvases(r, fConfig, group, refcMrpcHistograms[group], refcMrpcOverlays[group]);
@@ -1431,13 +1442,23 @@ const TH1D* E88Module::T1LeadingMinusMrpcPair(std::uint32_t fem, int channel, in
   return nullptr;
 }
 
+const TH1D* E88Module::Strip4LeadingMinusMrpcPair(std::uint32_t fem, int channel, int mrpcGroup) const {
+  for (const auto& state : fRefcMrpcChannels) {
+    const auto& mapped = fConfig.channels.channels[state.mapIndex];
+    if (state.group == mrpcGroup && mapped.femId == fem && mapped.channel == channel) return state.strip4Time;
+  }
+  return nullptr;
+}
+
 void E88Module::FillRefcMrpcLeading() {
   std::array<std::vector<std::size_t>, 3> origins;
   std::vector<bool> hasT1(fMrpcPairs.size(), false);
+  std::vector<bool> isStrip4(fMrpcPairs.size(), false);
   for (std::size_t i = 0; i < fMrpcPairs.size(); ++i) {
-    const int group = fMrpcCounterGroups[fMrpcCounters[i]];
-    if (group < 0) continue;
-    origins[group].push_back(i);
+    const int segment = fRefcMrpcCounterSegments[fMrpcCounters[i]];
+    if (segment < 0) continue;
+    origins[segment / kMrpcStripsPerGroup].push_back(i);
+    isStrip4[i] = segment % kMrpcStripsPerGroup == kRefcMrpcStrip;
     const auto trigger = std::lower_bound(fT1Times.begin(), fT1Times.end(), fMrpcPairs[i] + fMatrixMrpcWindow[0]);
     hasT1[i] = trigger != fT1Times.end() && *trigger < fMrpcPairs[i] + fMatrixMrpcWindow[1];
   }
@@ -1454,6 +1475,7 @@ void E88Module::FillRefcMrpcLeading() {
         const double dt = hit.t - fMrpcPairs[*pair];
         state.time->Fill(dt);
         if (hasT1[*pair]) state.t1Time->Fill(dt);
+        if (isStrip4[*pair]) state.strip4Time->Fill(dt);
       }
     }
   }

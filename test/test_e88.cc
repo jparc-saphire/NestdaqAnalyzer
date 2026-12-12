@@ -1899,9 +1899,15 @@ void TestRefcMrpcPairOverlays() {
   config.detectors.planes.push_back(e88::Plane{"MRPC", 1, 0, 1, 2, "LT"});
   config.detectors.planes.push_back(e88::Plane{"MRPC", 0, 1, 1, 2, "LT"});
   const int up[] = {4, 12, 14}, down[] = {5, 13, 15};
+  config.channels.channels[4].segment = 4;
+  config.channels.channels[5].segment = 4;
   for (int group = 1; group < 3; ++group) {
-    config.channels.channels.push_back(e88::MappedChannel{kFem, up[group], 1, group * 8, 0, "MRPC-U"});
-    config.channels.channels.push_back(e88::MappedChannel{kReceiver, down[group], 1, group * 8, 1, "MRPC-D"});
+    config.channels.channels.push_back(e88::MappedChannel{kFem, up[group], 1, group * 8 + 4, 0, "MRPC-U"});
+    config.channels.channels.push_back(e88::MappedChannel{kReceiver, down[group], 1, group * 8 + 4, 1, "MRPC-D"});
+  }
+  for (int group = 0; group < 3; ++group) {
+    config.channels.channels.push_back(e88::MappedChannel{kFem, 20 + group, 1, group * 8 + 3, 0, "other-strip-U"});
+    config.channels.channels.push_back(e88::MappedChannel{kReceiver, 23 + group, 1, group * 8 + 3, 1, "other-strip-D"});
   }
   for (int side = 0; side < 2; ++side) {
     config.channels.channels.push_back(e88::MappedChannel{kFem, 16 + side, 5, 0, side, "other-module"});
@@ -1934,8 +1940,10 @@ void TestRefcMrpcPairOverlays() {
   };
   feed({Hit(4, 980, 0), Hit(12, 1080, 0), Hit(14, 1180, 0), Hit(4, 1400, 0),
         Hit(16, 1000, 0), Hit(17, 1000, 0), Hit(18, 1000, 0), Hit(19, 1000, 0),
+        Hit(20, 985, 0), Hit(21, 1085, 0), Hit(22, 1185, 0),
         Hit(6, 1100, 0), Hit(6, 1110, 0), Hit(6, 1200, 0), Hit(6, 1210, 0), Hit(6, 1300, 0), Hit(6, 1310, 0)},
-       {Hit(5, 1020, 0), Hit(13, 1120, 0), Hit(15, 1220, 0)}, refcHits);
+       {Hit(5, 1020, 0), Hit(13, 1120, 0), Hit(15, 1220, 0),
+        Hit(23, 1025, 0), Hit(24, 1125, 0), Hit(25, 1225, 0)}, refcHits);
   CHECK_EQ(s.module->GetCounts().timeFramesWithScPair, std::uint64_t{0});
   CHECK_EQ(s.module->T1SelectedLeading(kFem, 4)->GetEntries(), 0.0);
   CHECK_EQ(s.module->T1SelectedTot(kFem, 4)->GetEntries(), 0.0);
@@ -1953,17 +1961,23 @@ void TestRefcMrpcPairOverlays() {
         const int ch = channels[layer][side][group];
         const int slot = 1 + 2 * layer + side;
         const std::string name = "ch" + std::string(ch < 10 ? "0" : "") + std::to_string(ch);
-        expectedNames.insert({name, name + "_t1", name + "_overlay"});
+        expectedNames.insert({name, name + "_t1", name + "_strip4", name + "_overlay"});
         const auto* black = s.module->LeadingMinusMrpcPair(refcFem, ch, group);
         const auto* red = s.module->T1LeadingMinusMrpcPair(refcFem, ch, group);
-        CHECK(black && red);
-        if (!black || !red) continue;
+        const auto* blue = s.module->Strip4LeadingMinusMrpcPair(refcFem, ch, group);
+        CHECK(black && red && blue);
+        if (!black || !red || !blue) continue;
         const double expected = reset ? 0 : ch == 1 ? 2 : 1;
         const double dt = 150 - 100 * group;
-        CHECK_EQ(black->GetEntries(), expected);
-        CHECK_EQ(red->GetEntries(), expected);
+        CHECK_EQ(black->GetEntries(), 2 * expected);
+        CHECK_EQ(red->GetEntries(), 2 * expected);
+        CHECK_EQ(blue->GetEntries(), expected);
         CHECK_EQ(At(black, dt), reset ? 0.0 : 1.0);
         CHECK_EQ(At(red, dt), reset ? 0.0 : 1.0);
+        CHECK_EQ(At(blue, dt), reset ? 0.0 : 1.0);
+        CHECK_EQ(At(black, dt - 5), reset ? 0.0 : 1.0);
+        CHECK_EQ(At(red, dt - 5), reset ? 0.0 : 1.0);
+        CHECK_EQ(At(blue, dt - 5), 0.0);
         CHECK_EQ(black->GetXaxis()->GetXmin(), -100.0);
         CHECK_EQ(black->GetXaxis()->GetXmax(), 200.0);
         CHECK_EQ(black->GetNbinsX(), s.module->MrpcMinusSc()->GetNbinsX());
@@ -1972,9 +1986,11 @@ void TestRefcMrpcPairOverlays() {
         for (int other = 0; other < 3; ++other) if (other != group) {
           CHECK(s.module->LeadingMinusMrpcPair(refcFem, ch, other) == nullptr);
           CHECK(s.module->T1LeadingMinusMrpcPair(refcFem, ch, other) == nullptr);
+          CHECK(s.module->Strip4LeadingMinusMrpcPair(refcFem, ch, other) == nullptr);
           const std::string wrong = "Channels/192.168.10.35/leading_minus_mrpc" + std::to_string(other) + "_pair/";
           CHECK(output.Get((wrong + name).c_str()) == nullptr);
           CHECK(output.Get((wrong + name + "_t1").c_str()) == nullptr);
+          CHECK(output.Get((wrong + name + "_strip4").c_str()) == nullptr);
           CHECK(output.Get((wrong + name + "_overlay").c_str()) == nullptr);
         }
         for (const std::string path : {folder + name + "_overlay", folder + summary, analysis + summary}) {
@@ -1990,20 +2006,26 @@ void TestRefcMrpcPairOverlays() {
           if (!pad || !livePad) continue;
           CHECK(livePad->GetPrimitive(name.c_str()) == black);
           CHECK(livePad->GetPrimitive((name + "_t1").c_str()) == red);
+          CHECK(livePad->GetPrimitive((name + "_strip4").c_str()) == blue);
           auto* savedBlack = dynamic_cast<TH1D*>(pad->GetPrimitive(name.c_str()));
           auto* savedRed = dynamic_cast<TH1D*>(pad->GetPrimitive((name + "_t1").c_str()));
-          CHECK(savedBlack && savedRed);
-          if (savedBlack && savedRed) {
-            CHECK_EQ(savedBlack->GetEntries(), expected);
-            CHECK_EQ(savedRed->GetEntries(), expected);
+          auto* savedBlue = dynamic_cast<TH1D*>(pad->GetPrimitive((name + "_strip4").c_str()));
+          CHECK(savedBlack && savedRed && savedBlue);
+          if (savedBlack && savedRed && savedBlue) {
+            CHECK_EQ(savedBlack->GetEntries(), 2 * expected);
+            CHECK_EQ(savedRed->GetEntries(), 2 * expected);
+            CHECK_EQ(savedBlue->GetEntries(), expected);
             CHECK_EQ(savedBlack->GetLineColor(), kBlack);
             CHECK_EQ(savedRed->GetLineColor(), kRed);
+            CHECK_EQ(savedBlue->GetLineColor(), kBlue);
+            CHECK_EQ(savedBlue->GetNbinsX(), savedBlack->GetNbinsX());
             CHECK_EQ(std::string(savedRed->GetXaxis()->GetTitle()), std::string(savedBlack->GetXaxis()->GetTitle()));
+            CHECK_EQ(std::string(savedBlue->GetXaxis()->GetTitle()), std::string(savedBlack->GetXaxis()->GetTitle()));
           }
         }
       }
       const auto names = HierarchyNames(server.Request("/" + folder + "h.json"));
-      CHECK_EQ(names.size(), std::size_t{13});
+      CHECK_EQ(names.size(), std::size_t{17});
       if (!names.empty()) CHECK_EQ(names.front(), summary);
       CHECK(std::set<std::string>(names.begin(), names.end()) == expectedNames);
       const std::string canvasPath = "/" + analysis + summary;
@@ -2034,9 +2056,12 @@ void TestRefcMrpcPairOverlays() {
            {Hit(down[group], mean + 20, 0)}, {Hit(refc, mean + offset, 0)});
     const auto* black = s.module->LeadingMinusMrpcPair(refcFem, refc, group);
     const auto* red = s.module->T1LeadingMinusMrpcPair(refcFem, refc, group);
+    const auto* blue = s.module->Strip4LeadingMinusMrpcPair(refcFem, refc, group);
     CHECK_EQ(black->GetEntries(), 8.0);
     CHECK_EQ(red->GetEntries(), 4.0);
+    CHECK_EQ(blue->GetEntries(), 8.0);
     CHECK_EQ(At(red, 50), 2.0);
+    CHECK_EQ(At(blue, 50), 6.0);
     CHECK_EQ(At(red, -100), 1.0);
     CHECK_EQ(At(red, 199), 1.0);
   }
@@ -2047,10 +2072,12 @@ void TestRefcMrpcPairOverlays() {
   feed({Hit(4, 5, 0), Hit(6, 105, 0)}, {Hit(5, 5, 0)}, {});
   CHECK_EQ(s.module->LeadingMinusMrpcPair(refcFem, 1, 0)->GetEntries(), 0.0);
   CHECK_EQ(s.module->T1LeadingMinusMrpcPair(refcFem, 1, 0)->GetEntries(), 0.0);
+  CHECK_EQ(s.module->Strip4LeadingMinusMrpcPair(refcFem, 1, 0)->GetEntries(), 0.0);
   feed({Hit(4, 980, 0), Hit(6, 1100, 0)}, {Hit(5, 1020, 0)}, {});
   feed({Hit(4, 980, 0)}, {Hit(5, 1020, 0)}, {Hit(1, 1050, 0)});
   CHECK_EQ(s.module->LeadingMinusMrpcPair(refcFem, 1, 0)->GetEntries(), 1.0);
   CHECK_EQ(s.module->T1LeadingMinusMrpcPair(refcFem, 1, 0)->GetEntries(), 0.0);
+  CHECK_EQ(s.module->Strip4LeadingMinusMrpcPair(refcFem, 1, 0)->GetEntries(), 1.0);
   s.engine.Reset();
   check(true);
 }

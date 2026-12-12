@@ -363,8 +363,9 @@ References come from MRPC module 0, layer 0: segments 0 through 7 are MRPC0, 8 t
 and 16 through 23 are MRPC2, so the MRPC number is the integer part of `strip segment ID / 8`.
 Pairing uses the existing `mrpc_pair_window` and uses each end hit at most once.
 Each matched strip pair supplies its own reference time. All REFC hit and MRPC pair combinations with matching numbers,
-within the histogram range and the same input time frame, enter the black distribution,
-independently of SC acceptance.
+within the histogram range and the same input time frame, enter the black distribution independently of SC acceptance.
+The blue dashed subset uses the same combinations with zero-based MRPC strip 4. Its segment IDs are 4, 12 and 20
+for MRPC0, MRPC1 and MRPC2, respectively. The blue histogram is saved as `chNN_strip4`.
 
 A combination enters the red subset when at least one T1 in that input time frame satisfies
 `matrix_t1_mrpc[0] <= T1 - MRPC pair mean time < matrix_t1_mrpc[1]`.
@@ -396,7 +397,8 @@ Its two by two layout shows layer 0 U, layer 0 D, layer 1 U and layer 1 D in pad
 respectively, using only the four channels of that REFC number.
 All summaries share the channel histogram objects, binning, selection and counts. The `Channels/<IP>`
 views, live updates, ROOT-file saving and global and browser local Reset behavior remain available.
-The SC1, SC2, MRPC0, MRPC1 and MRPC2 reference leaves draw the same black and red overlays as their channel views.
+All reference leaves draw the same overlays as their channel views, including the additional blue subset
+in the MRPC0, MRPC1 and MRPC2 leaves.
 The REFC `tot_channels` and `t1_minus_leading` views retain their original black distributions.
 
 AC SUM, SUM QTC, AC1 and AC2 channels use the same per-channel timing folders. The current map puts all 48 AC channels on 192.168.10.34. Summary groups are
