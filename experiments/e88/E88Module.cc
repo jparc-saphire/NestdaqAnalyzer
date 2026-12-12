@@ -173,13 +173,7 @@ void BookRefcMrpcCanvases(monitor::HistRegistry& registry, const E88Config& conf
       pad->SetBottomMargin(0.14);
       hist->GetYaxis()->SetTitleOffset(2.0);
       hist->GetYaxis()->CenterTitle();
-      if (hist->GetDimension() == 2) {
-        pad->SetRightMargin(0.16);
-        pad->SetLogz();
-        hist->Draw("COLZ");
-      } else {
-        hist->Draw("HIST");
-      }
+      hist->Draw("HIST");
       const auto [first, last] = overlaysByHistogram.equal_range(hist);
       for (auto overlay = first; overlay != last; ++overlay)
         overlay->second->Draw("HIST SAME");
@@ -586,7 +580,8 @@ void E88Module::Book(monitor::HistRegistry& r) {
   }
 
   const std::string multiplicityLeaf = "mrpc_strip_multiplicity";
-  std::array<ChannelHistograms, 3> refcMrpcHistograms, refcMrpcOverlays, refcMrpcMultiplicity;
+  std::array<ChannelHistograms, 3> refcMrpcHistograms, refcMrpcOverlays;
+  std::array<ChannelHistograms, 3> refcMrpcMultiplicity, refcMrpcMultiplicityOverlays;
   for (auto& state : fRefcMrpcChannels) {
     const auto& channel = fConfig.channels.channels[state.mapIndex];
     const std::string name = ChannelName(channel.channel);
@@ -603,20 +598,25 @@ void E88Module::Book(monitor::HistRegistry& r) {
     refcMrpcOverlays[state.group].emplace_back(state.mapIndex, state.t1Time);
     refcMrpcOverlays[state.group].emplace_back(state.mapIndex, state.strip4Time);
     const std::string multiplicityFolder = "Channels/" + modules::FemLabel(channel.femId) + "/" + multiplicityLeaf;
-    state.stripMultiplicity = r.Book2D(multiplicityFolder, name,
-        name + " " + channel.name + ";MRPC strip ID;MRPC pairs per REFC hit;REFC hits",
-        kMrpcStripsPerGroup, -0.5, kMrpcStripsPerGroup - 0.5, 17, -0.5, 16.5);
-    for (int strip = 0; strip < kMrpcStripsPerGroup; ++strip)
-      state.stripMultiplicity->GetXaxis()->SetBinLabel(strip + 1, std::to_string(strip).c_str());
+    state.stripMultiplicity = r.Book1D(multiplicityFolder, name,
+        name + " " + channel.name + ";MRPC strip ID;combinations",
+        kMrpcStripsPerGroup, -0.5, kMrpcStripsPerGroup - 0.5);
+    state.t1StripMultiplicity = bookSelected(multiplicityFolder, state.stripMultiplicity);
+    for (int strip = 0; strip < kMrpcStripsPerGroup; ++strip) {
+      const auto label = std::to_string(strip);
+      state.stripMultiplicity->GetXaxis()->SetBinLabel(strip + 1, label.c_str());
+      state.t1StripMultiplicity->GetXaxis()->SetBinLabel(strip + 1, label.c_str());
+    }
     refcMrpcMultiplicity[state.group].emplace_back(state.mapIndex, state.stripMultiplicity);
+    refcMrpcMultiplicityOverlays[state.group].emplace_back(state.mapIndex, state.t1StripMultiplicity);
   }
   for (int group = 0; group < 3; ++group) {
     const std::string leaf = "leading_minus_mrpc" + std::to_string(group) + "_pair";
     BookRefcMrpcCanvases(r, fConfig, group, leaf, refcMrpcHistograms[group], refcMrpcOverlays[group]);
     BookRefcMrpcCanvases(r, fConfig, group, leaf, refcMrpcHistograms[group], refcMrpcOverlays[group],
                         "DAQ/analysis/REFC/leading_minus_mrpc_pair/" + leaf);
-    BookRefcMrpcCanvases(r, fConfig, group, multiplicityLeaf, refcMrpcMultiplicity[group], {},
-                        "DAQ/analysis/REFC/" + multiplicityLeaf);
+    BookRefcMrpcCanvases(r, fConfig, group, multiplicityLeaf, refcMrpcMultiplicity[group],
+                        refcMrpcMultiplicityOverlays[group], "DAQ/analysis/REFC/" + multiplicityLeaf);
   }
 
   // Selection of the SC coincidence filter: a time frame with an up/down pair in any SC segment.
@@ -1486,19 +1486,19 @@ void E88Module::FillRefcMrpcLeading() {
     const auto& pairs = origins[state.group];
     const double lo = state.time->GetXaxis()->GetXmin(), hi = state.time->GetXaxis()->GetXmax();
     for (const auto& hit : hits) {
-      std::array<int, kMrpcStripsPerGroup> multiplicity{};
       auto pair = std::upper_bound(pairs.begin(), pairs.end(), hit.t - hi,
                                    [this](double t, std::size_t i) { return t < fMrpcPairs[i]; });
       for (; pair != pairs.end() && fMrpcPairs[*pair] <= hit.t - lo; ++pair) {
         const double dt = hit.t - fMrpcPairs[*pair];
-        state.time->Fill(dt);
-        if (hasT1[*pair]) state.t1Time->Fill(dt);
         const int strip = strips[*pair];
-        ++multiplicity[strip];
+        state.time->Fill(dt);
+        state.stripMultiplicity->Fill(strip);
+        if (hasT1[*pair]) {
+          state.t1Time->Fill(dt);
+          state.t1StripMultiplicity->Fill(strip);
+        }
         if (strip == kRefcMrpcStrip) state.strip4Time->Fill(dt);
       }
-      for (int strip = 0; strip < kMrpcStripsPerGroup; ++strip)
-        state.stripMultiplicity->Fill(strip, multiplicity[strip]);
     }
   }
 }

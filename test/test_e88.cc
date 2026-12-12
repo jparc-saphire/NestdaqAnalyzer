@@ -1980,24 +1980,31 @@ void TestRefcMrpcPairOverlays() {
         CHECK_EQ(At(black, dt - 5), reset ? 0.0 : 1.0);
         CHECK_EQ(At(red, dt - 5), reset ? 0.0 : 1.0);
         CHECK_EQ(At(blue, dt - 5), 0.0);
-        auto* multiplicity = output.Get<TH2D>((multiplicityFolder + name).c_str());
+        auto* multiplicity = output.Get<TH1D>((multiplicityFolder + name).c_str());
+        auto* t1Multiplicity = output.Get<TH1D>((multiplicityFolder + name + "_t1").c_str());
         auto* multiplicityCanvas = output.Get<TCanvas>((multiplicityAnalysis + summary).c_str());
-        CHECK(multiplicity && multiplicityCanvas);
-        if (multiplicity && multiplicityCanvas) {
-          const double refcHits = reset ? 0 : ch == 1 ? 3 : 1;
-          CHECK_EQ(multiplicity->GetEntries(), 8 * refcHits);
+        auto* channelOverlay = output.Get<TCanvas>((multiplicityFolder + name + "_overlay").c_str());
+        CHECK(multiplicity && t1Multiplicity && multiplicityCanvas && channelOverlay);
+        if (multiplicity && t1Multiplicity && multiplicityCanvas && channelOverlay) {
+          CHECK_EQ(multiplicity->GetEntries(), black->GetEntries());
+          CHECK_EQ(t1Multiplicity->GetEntries(), red->GetEntries());
           CHECK_EQ(multiplicity->GetNbinsX(), 8);
           for (int strip = 0; strip < 8; ++strip) {
             CHECK_EQ(multiplicity->GetXaxis()->GetBinCenter(strip + 1), static_cast<double>(strip));
             const double matched = strip == 3 || strip == 4 ? expected : 0.0;
-            CHECK_EQ(multiplicity->GetBinContent(multiplicity->FindBin(strip, 1)), matched);
-            CHECK_EQ(multiplicity->GetBinContent(multiplicity->FindBin(strip, 0)), refcHits - matched);
+            CHECK_EQ(At(multiplicity, strip), matched);
+            CHECK_EQ(At(t1Multiplicity, strip), matched);
           }
-          auto* pad = multiplicityCanvas->GetPad(slot);
-          CHECK(pad);
-          if (pad) {
-            CHECK(pad->GetLogz());
-            CHECK(dynamic_cast<TH2D*>(pad->GetPrimitive(name.c_str())));
+          for (auto* pad : {static_cast<TVirtualPad*>(channelOverlay), multiplicityCanvas->GetPad(slot)}) {
+            CHECK(pad);
+            if (!pad) continue;
+            auto* savedAll = dynamic_cast<TH1D*>(pad->GetPrimitive(name.c_str()));
+            auto* savedT1 = dynamic_cast<TH1D*>(pad->GetPrimitive((name + "_t1").c_str()));
+            CHECK(savedAll && savedT1);
+            if (savedAll && savedT1) {
+              CHECK_EQ(savedAll->GetLineColor(), kBlack);
+              CHECK_EQ(savedT1->GetLineColor(), kRed);
+            }
           }
         }
         CHECK_EQ(black->GetXaxis()->GetXmin(), -100.0);
@@ -2092,6 +2099,16 @@ void TestRefcMrpcPairOverlays() {
     CHECK_EQ(At(blue, 50), 6.0);
     CHECK_EQ(At(red, -100), 1.0);
     CHECK_EQ(At(red, 199), 1.0);
+    const std::string name = "ch" + std::string(refc < 10 ? "0" : "") + std::to_string(refc);
+    auto* multiplicity = dynamic_cast<TH1D*>(server.GetSniffer()->FindTObjectInHierarchy(
+        ("/" + multiplicityFolder + name).c_str()));
+    auto* t1Multiplicity = dynamic_cast<TH1D*>(server.GetSniffer()->FindTObjectInHierarchy(
+        ("/" + multiplicityFolder + name + "_t1").c_str()));
+    CHECK(multiplicity && t1Multiplicity);
+    if (multiplicity && t1Multiplicity) {
+      CHECK_EQ(At(multiplicity, 4), black->GetEntries());
+      CHECK_EQ(At(t1Multiplicity, 4), red->GetEntries());
+    }
   }
   s.engine.Reset();
   feed({Hit(4, 524268, 0)}, {Hit(5, 524278, 0)}, {});
@@ -2108,13 +2125,16 @@ void TestRefcMrpcPairOverlays() {
   CHECK_EQ(s.module->Strip4LeadingMinusMrpcPair(refcFem, 1, 0)->GetEntries(), 1.0);
   s.engine.Reset();
   feed({Hit(4, 980, 0), Hit(4, 1040, 0)}, {Hit(5, 1020, 0), Hit(5, 1080, 0)}, {Hit(1, 1100, 0)});
-  auto* multiplicity = dynamic_cast<TH2D*>(server.GetSniffer()->FindTObjectInHierarchy(
+  auto* multiplicity = dynamic_cast<TH1D*>(server.GetSniffer()->FindTObjectInHierarchy(
       ("/" + multiplicityFolder + "ch01").c_str()));
-  CHECK(multiplicity);
-  if (multiplicity) {
-    CHECK_EQ(multiplicity->GetEntries(), 8.0);
-    CHECK_EQ(multiplicity->GetBinContent(multiplicity->FindBin(4, 2)), 1.0);
-    CHECK_EQ(multiplicity->GetBinContent(multiplicity->FindBin(3, 0)), 1.0);
+  auto* t1Multiplicity = dynamic_cast<TH1D*>(server.GetSniffer()->FindTObjectInHierarchy(
+      ("/" + multiplicityFolder + "ch01_t1").c_str()));
+  CHECK(multiplicity && t1Multiplicity);
+  if (multiplicity && t1Multiplicity) {
+    CHECK_EQ(multiplicity->GetEntries(), 2.0);
+    CHECK_EQ(At(multiplicity, 4), 2.0);
+    CHECK_EQ(At(multiplicity, 3), 0.0);
+    CHECK_EQ(t1Multiplicity->GetEntries(), 0.0);
   }
   CHECK_EQ(s.module->LeadingMinusMrpcPair(refcFem, 1, 0)->GetEntries(), 2.0);
   s.engine.Reset();

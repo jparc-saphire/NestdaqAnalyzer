@@ -394,11 +394,11 @@ The SC-reference, ToT and T1 timing leaves retain the `REFC_layer0_U`, `REFC_lay
 `REFC_layer1_U` and `REFC_layer1_D` summaries for all mapped REFC channels, with eight pads per canvas
 and the three REFC segments in the first three pads.
 Each MRPC-reference leaf instead has one canvas named `REFC0`, `REFC1` or `REFC2`, matching its reference.
-The `mrpc_strip_multiplicity` group has the same three summaries, with channel histograms under
-`Channels/<IP>/mrpc_strip_multiplicity/chNN`. For each REFC leading hit the histogram records the number of
-MRPC pairs on each strip of the corresponding plate in the same time frame and black TOF window.
-The horizontal axis is the local strip ID from 0 to 7. The vertical axis includes zero for strips without
-a coincidence and puts multiplicities above 16 in overflow. The color scale counts REFC hits.
+The `mrpc_strip_multiplicity` group has the same three summaries. In each panel the horizontal axis is the
+local MRPC strip ID from 0 to 7 and the vertical axis counts the REFC hit and MRPC pair combinations.
+Black and red use exactly the corresponding black and red TOF selections, including the same TOF
+window and the same T1 requirement for red. The saved histograms and the channel overlay are
+`chNN`, `chNN_t1` and `chNN_overlay` under `Channels/<IP>/mrpc_strip_multiplicity`.
 Its two by two layout shows layer 0 U, layer 0 D, layer 1 U and layer 1 D in pads 1 through 4,
 respectively, using only the four channels of that REFC number.
 All summaries share the channel histogram objects, binning, selection and counts. The `Channels/<IP>`
